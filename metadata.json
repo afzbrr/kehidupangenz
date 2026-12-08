@@ -1,0 +1,6 @@
+{
+  "name": "Kehidupan Gen Z Simulator",
+  "description": "Game life simulator dan romance simulator khas Gen Z Indonesia: Lanjut Atau Udahan?",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
