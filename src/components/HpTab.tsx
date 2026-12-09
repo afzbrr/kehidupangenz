@@ -13,6 +13,7 @@ import {
   formatRupiah,
   getContactDisplayName,
   getHousing,
+  getMonthNumber,
   getNeighborBadge,
   getReputationLabel,
   getWeekNumber,
@@ -32,6 +33,7 @@ interface HpTabProps {
   onRenamePlayer: (newName: string) => void;
   onSwitchAccount: () => void;
   onOpenOwnerMenu: () => void;
+  onOpenOwnerVerify: () => void;
 }
 
 export const HpTab: React.FC<HpTabProps> = ({
@@ -43,6 +45,7 @@ export const HpTab: React.FC<HpTabProps> = ({
   onRenamePlayer,
   onSwitchAccount,
   onOpenOwnerMenu,
+  onOpenOwnerVerify,
 }) => {
   const [compareView, setCompareView] = useState<'side' | 'now' | 'next'>('side');
   const [showEditProfile, setShowEditProfile] = useState(false);
@@ -53,6 +56,7 @@ export const HpTab: React.FC<HpTabProps> = ({
 
   const housing = getHousing(state.housingLevel);
   const week = getWeekNumber(state.day);
+  const month = getMonthNumber(state.day);
   const reputation = getReputationLabel(state);
   const freeBuy = isFreeBuyActive(state);
   const partner = state.activePartnerId
@@ -65,6 +69,8 @@ export const HpTab: React.FC<HpTabProps> = ({
       holdTimerRef.current = null;
       if (isTrueOwner(state)) {
         onOpenOwnerMenu();
+      } else if (state.playerName.trim().toLowerCase() === 'faiz') {
+        onOpenOwnerVerify();
       }
     }, 1500);
   };
@@ -246,9 +252,9 @@ export const HpTab: React.FC<HpTabProps> = ({
                 {nextLevel.changesSummary}
               </p>
               <p className="text-[11px] text-slate-600 pt-0.5">
-                Sewa mingguan baru:{' '}
+                Sewa bulanan baru:{' '}
                 <span className="font-bold text-[#111827]">
-                  {freeBuy ? 'GRATIS 👑' : `${formatRupiah(nextLevel.weeklyRent)}/mg`}
+                  {freeBuy ? 'GRATIS 👑' : `${formatRupiah(nextLevel.monthlyRent)}/bln`}
                 </span>{' '}
                 · Bonus tidur +{nextLevel.energyBonusOnSleep} energi
               </p>
@@ -329,9 +335,9 @@ export const HpTab: React.FC<HpTabProps> = ({
                     </p>
                   </div>
                   <span className="text-xs font-bold text-slate-600 tabular-nums shrink-0">
-                    {freeBuy && lvl.weeklyRent > 0
+                    {freeBuy && lvl.monthlyRent > 0
                       ? 'GRATIS 👑'
-                      : `${formatRupiah(lvl.weeklyRent)}/mg`}
+                      : `${formatRupiah(lvl.monthlyRent)}/bln`}
                   </span>
                 </div>
                 <p className="text-xs text-slate-600 leading-relaxed">
@@ -504,9 +510,11 @@ export const HpTab: React.FC<HpTabProps> = ({
     );
   }
 
-  // --- SUB-APP: PETA 12 MINGGU ---
+  // --- SUB-APP: JEJAK PERANTAUAN (ENDLESS) ---
   if (activeApp === 'peta') {
-    const pct = Math.min(100, Math.round((state.day / 84) * 100));
+    const dayInMonth = ((state.day - 1) % 30) + 1;
+    const pctMonth = Math.min(100, Math.round((dayInMonth / 30) * 100));
+    const displayWeeks = Math.max(12, Math.ceil(week / 3) * 3);
     return (
       <div className="p-4 space-y-4 page-enter-3d">
         <div className="flex items-center gap-2.5">
@@ -518,31 +526,31 @@ export const HpTab: React.FC<HpTabProps> = ({
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div>
-            <h2 className="text-base title-3d">📅 Peta Bertahan 12 Minggu</h2>
+            <h2 className="text-base title-3d">📅 Jejak Perantauan</h2>
             <p className="text-[11px] text-slate-600">
-              Hari ke-{state.day} dari 84 hari perantauan
+              Bulan {month} · Minggu {week} · Hari ke-{state.day} (Tanpa Batas!)
             </p>
           </div>
         </div>
 
         <div className="glass-card-3d p-4 space-y-2.5">
           <div className="flex justify-between text-xs font-bold text-[#111827]">
-            <span>Progress Perantauan</span>
-            <span className="tabular-nums">{pct}%</span>
+            <span>Siklus Sewa Bulan ke-{month}</span>
+            <span className="tabular-nums">Hari {dayInMonth}/30</span>
           </div>
           <div className="w-full h-3 rounded-full bg-slate-200 overflow-hidden">
             <div
               className="h-full bg-gradient-to-r from-lime-400 to-green-500 transition-all"
-              style={{ width: `${pct}%` }}
+              style={{ width: `${pctMonth}%` }}
             />
           </div>
           <p className="text-xs text-slate-500">
-            Bertahan sampai Minggu 12, bayar sewa rutin tiap hari Minggu, dan bangun cerita versi kamu sendiri.
+            Kisahmu berjalan terus tanpa tamat! Bayar sewa tiap akhir bulan (hari ke-30, 60, 90...), naik pangkat kerja, dan kumpulin hunian impianmu.
           </p>
         </div>
 
         <div className="grid grid-cols-3 gap-2">
-          {Array.from({ length: 12 }).map((_, i) => {
+          {Array.from({ length: displayWeeks }).map((_, i) => {
             const w = i + 1;
             const passed = w < week;
             const current = w === week;
@@ -776,12 +784,14 @@ export const HpTab: React.FC<HpTabProps> = ({
           <div className="flex items-center gap-3">
             <CalendarDays className="w-5 h-5 text-pink-600" />
             <div>
-              <p className="text-sm font-extrabold text-[#111827]">📅 Peta 12 Minggu</p>
-              <p className="text-[11px] text-slate-500">Target perantauan Minggu {week}/12</p>
+              <p className="text-sm font-extrabold text-[#111827]">📅 Jejak Perantauan</p>
+              <p className="text-[11px] text-slate-500">
+                Bulan {month} · Minggu {week} (Mode Endless)
+              </p>
             </div>
           </div>
           <span className="text-xs font-extrabold text-pink-600 tabular-nums">
-            Hari {state.day}/84
+            Hari ke-{state.day}
           </span>
         </button>
       </div>

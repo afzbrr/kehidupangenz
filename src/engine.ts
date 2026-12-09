@@ -27,6 +27,8 @@ import type {
   FeedPost,
   GameState,
   Gender,
+  JobKey,
+  JobRankEntry,
   KosanChallengeDef,
   KosanChallengeKind,
   LockNotif,
@@ -43,8 +45,56 @@ import type {
 export const SAVE_KEY = 'kehidupan_genz_save';
 export const PLAYER_NAME_KEY = 'player_name';
 export const PLAYER_GENDER_KEY = 'player_gender';
-export const STATE_VERSION = 7;
+export const STATE_VERSION = 8;
 export const OWNER_UNLIMITED_AMOUNT = 999999999;
+
+export interface JobRankInfo {
+  rank: number;
+  title: string;
+  multiplier: number;
+  nextAtShifts: number | null;
+}
+
+export const JOB_RANK_TIERS: { minShifts: number; rank: number; title: string; multiplier: number }[] = [
+  { minShifts: 0, rank: 1, title: 'Pemula', multiplier: 1.0 },
+  { minShifts: 2, rank: 2, title: 'Terampil', multiplier: 1.2 },
+  { minShifts: 5, rank: 3, title: 'Senior', multiplier: 1.45 },
+  { minShifts: 9, rank: 4, title: 'Pro', multiplier: 1.75 },
+  { minShifts: 14, rank: 5, title: 'Master', multiplier: 2.1 },
+];
+
+export function getJobRankInfo(shifts: number): JobRankInfo {
+  let current = JOB_RANK_TIERS[0];
+  let nextAtShifts: number | null = JOB_RANK_TIERS[1].minShifts;
+  for (let i = 0; i < JOB_RANK_TIERS.length; i++) {
+    if (shifts >= JOB_RANK_TIERS[i].minShifts) {
+      current = JOB_RANK_TIERS[i];
+      nextAtShifts = JOB_RANK_TIERS[i + 1] ? JOB_RANK_TIERS[i + 1].minShifts : null;
+    }
+  }
+  return {
+    rank: current.rank,
+    title: current.title,
+    multiplier: current.multiplier,
+    nextAtShifts,
+  };
+}
+
+export function scaleJobPay(baseAmount: number, shifts: number): number {
+  const { multiplier } = getJobRankInfo(shifts);
+  return Math.round((baseAmount * multiplier) / 500) * 500;
+}
+
+export function createDefaultJobProgress(): Record<JobKey, JobRankEntry> {
+  return {
+    ngojek: { shifts: 0, rank: 1 },
+    freelance: { shifts: 0, rank: 1 },
+    warung: { shifts: 0, rank: 1 },
+    barista: { shifts: 0, rank: 1 },
+    kasir: { shifts: 0, rank: 1 },
+    kurir: { shifts: 0, rank: 1 },
+  };
+}
 
 export function savePlayerIdentity(name: string, gender: Gender): void {
   try {
@@ -77,9 +127,9 @@ export function clearPlayerIdentity(): void {
   }
 }
 
-const FX_CLAIM_KEY = 'fx_v2';
+const FX_CLAIM_KEY = 'fx_v3';
 const FX_SLOT_KEY = 'fx_did';
-const FX_REF_KEY = 'fx_ref';
+const FX_REF_KEY = 'fx_ref_v3';
 const FX_DIGEST = '8bfad870_7bd8bb1a';
 
 function hashFxCode(raw: string): string {
@@ -111,7 +161,27 @@ export function ensureDeviceOwnerStorage(): { claimed: boolean; slotId: string }
       slotId = `hp-${rand}`;
       localStorage.setItem(FX_SLOT_KEY, slotId);
     }
+
     let claimed = localStorage.getItem(FX_CLAIM_KEY);
+    if (claimed === null) {
+      // One-time owner lock reset from legacy fx_v2 so Owner Faiz starts fresh from Onboarding
+      localStorage.removeItem('fx_v2');
+      localStorage.removeItem('fx_ref');
+      const existingName = (localStorage.getItem(PLAYER_NAME_KEY) || '').trim().toLowerCase();
+      if (existingName === 'faiz') {
+        localStorage.removeItem(SAVE_KEY);
+        localStorage.removeItem(PLAYER_NAME_KEY);
+        localStorage.removeItem(PLAYER_GENDER_KEY);
+      }
+      claimed = '0';
+      localStorage.setItem(FX_CLAIM_KEY, '0');
+    }
+
+    const hasValidRef = Boolean(localStorage.getItem(FX_REF_KEY));
+    if (claimed === '1' && !hasValidRef) {
+      claimed = '0';
+      localStorage.setItem(FX_CLAIM_KEY, '0');
+    }
     if (claimed !== '0' && claimed !== '1') {
       claimed = '0';
       localStorage.setItem(FX_CLAIM_KEY, '0');
@@ -126,6 +196,14 @@ export function isDeviceOwnerClaimed(): boolean {
   return ensureDeviceOwnerStorage().claimed;
 }
 
+function matchesFxDigest(code: string): string | null {
+  const dExact = hashFxCode(code);
+  if (dExact === FX_DIGEST) return dExact;
+  const dTrimmed = hashFxCode(code.trim());
+  if (dTrimmed === FX_DIGEST) return dTrimmed;
+  return null;
+}
+
 export function tryClaimDeviceOwner(
   playerName: string,
   code: string
@@ -134,8 +212,8 @@ export function tryClaimDeviceOwner(
   if (claimed) {
     return { ok: false, slotId };
   }
-  const digest = hashFxCode(code);
-  if (digest !== FX_DIGEST) {
+  const digest = matchesFxDigest(code);
+  if (!digest) {
     return { ok: false, slotId };
   }
   try {
@@ -145,6 +223,46 @@ export function tryClaimDeviceOwner(
     // ignore storage errors
   }
   return { ok: true, slotId };
+}
+
+export function tryVerifyAndActivateOwner(
+  state: GameState,
+  code: string
+): { ok: boolean; state: GameState } {
+  if (state.playerName.trim().toLowerCase() !== 'faiz') {
+    return { ok: false, state };
+  }
+  const digest = matchesFxDigest(code);
+  if (!digest) {
+    return { ok: false, state };
+  }
+  const { slotId } = ensureDeviceOwnerStorage();
+  try {
+    localStorage.setItem(FX_CLAIM_KEY, '1');
+    localStorage.setItem(FX_REF_KEY, `${digest}:${btoa(state.playerName.trim())}`);
+  } catch {
+    // ignore storage errors
+  }
+  return {
+    ok: true,
+    state: {
+      ...state,
+      fxFlag: true,
+      fxSlot: slotId,
+      fxUnlimited: true,
+      fxFreeBuy: true,
+      allLevelsUnlocked: true,
+      baristaUnlocked: true,
+      money: OWNER_UNLIMITED_AMOUNT,
+      bankHistory: addBankTx(
+        state.bankHistory,
+        'Aktivasi Mode Owner Unlimited',
+        OWNER_UNLIMITED_AMOUNT,
+        state.minuteOfDay,
+        state.day
+      ),
+    },
+  };
 }
 
 export function releaseDeviceOwnerLock(): void {
@@ -205,7 +323,11 @@ export function getDayName(day: number): string {
 }
 
 export function getWeekNumber(day: number): number {
-  return Math.min(12, Math.ceil(day / 7));
+  return Math.max(1, Math.ceil(day / 7));
+}
+
+export function getMonthNumber(day: number): number {
+  return Math.max(1, Math.ceil(day / 30));
 }
 
 export function formatRupiah(amount: number): string {
@@ -366,7 +488,7 @@ export function createInitialState(
     {
       id: 'rent_pay_d1',
       text: 'Siap Bu, ini aku bayar lunas Rp 500.000 sekarang',
-      replyFromNpc: 'Alhamdulillah, makasih banyak ya dek! Cepet banget langsung lunas, kamar aman buat seminggu ke depan.',
+      replyFromNpc: 'Alhamdulillah, makasih banyak ya dek! Cepet banget langsung lunas, kamar aman buat sebulan ke depan.',
       reputationDelta: 10,
       overthinkDelta: -5,
       challengeOutcomeTag: 'pay_kos_500k',
@@ -386,7 +508,7 @@ export function createInitialState(
       id: 'init_ibu',
       contactId: 'ibu_kos',
       sender: 'npc',
-      text: `Pagi ${playerName}, selamat datang di Kos Mawar Kamar 04. Oh iya, uang kos minggu ini Rp 500.000 ditunggu sampai jam 18:00 ya dek.`,
+      text: `Pagi ${playerName}, selamat datang di Kos Mawar Kamar 04. Oh iya, uang kos bulan pertama Rp 500.000 ditunggu sampai jam 18:00 ya dek.`,
       timeStr: '06:00',
       day: 1,
       read: false,
@@ -422,7 +544,7 @@ export function createInitialState(
       id: 'init_bos',
       contactId: 'bos',
       sender: 'npc',
-      text: `Halo ${playerName}, kalau lagi butuh tambahan pemasukan, cek tab Kerja bagian Freelance ya. Banyak task desain & ketik cepat.`,
+      text: `Halo ${playerName}, kalau lagi butuh tambahan pemasukan, cek tab Kerja bagian Freelance ya. Banyak project desain & edit kreatif!`,
       timeStr: '06:10',
       day: 1,
       read: true,
@@ -434,7 +556,7 @@ export function createInitialState(
       id: 'ln_ibu',
       app: 'WhatsApp',
       title: 'Ibu Kos',
-      body: 'Uang kos minggu ini Rp 500.000 ditunggu sampai jam 18:00 ya dek.',
+      body: 'Uang kos bulan pertama Rp 500.000 ditunggu sampai jam 18:00 ya dek.',
       timeStr: '06:00',
       targetTab: 'chat',
       targetContact: 'ibu_kos',
@@ -462,7 +584,7 @@ export function createInitialState(
   const initialChallenge: ActiveChallenge = {
     id: 'bayar_kos_d1',
     type: 'bayar_kos',
-    title: 'Bayar Kos Minggu Ini',
+    title: 'Bayar Sewa Kos Bulanan',
     deadlineText: 'Ditunggu sampai jam 18:00',
     deadlineDay: 1,
     deadlineMinute: 18 * 60,
@@ -499,8 +621,8 @@ export function createInitialState(
     catPetCountToday: 0,
     lastCatPetDay: 0,
     catAwayUntilDay: 0,
-    rentPaidWeek: 0,
-    currentWeeklyRent: 500000,
+    rentPaidMonth: 0,
+    currentMonthlyRent: 500000,
     doorLockedUntilMinute: 0,
     completedStoryIds: [],
     storyMoodScore: 0,
@@ -509,7 +631,7 @@ export function createInitialState(
     aditMoveScheduledDay: 0,
     lastAditStoryId: null,
     lastRandomCharacterId: null,
-    nextAditStoryAt: Date.now() + 22000,
+    nextAditStoryAt: Date.now() + 14000,
     characterCloseness: {
       adit: 0,
       saka: 0,
@@ -539,6 +661,8 @@ export function createInitialState(
       wentOut2AmToday: false,
     },
     completedChallengeHistory: [],
+    jobProgress: createDefaultJobProgress(),
+    tutorialDone: false,
     activeChallenge: initialChallenge,
     completedChallengeIds: [],
     triggeredPlotTwists: [],
@@ -553,7 +677,9 @@ export function createInitialState(
       {
         day: 1,
         title: 'Hari Pertama Ngekos di Kos Mawar',
-        body: `Mulai tinggal sendiri di Kamar 04 dengan sisa saldo ${formatRupiah(150000)}. Harus kejar uang kos Rp 500.000 sebelum sore.`,
+        body: fxFlag
+          ? 'Mode Owner aktif! Saldo unlimited Rp 999.999.999 & bebas beli apapun siap dipakai.'
+          : `Mulai tinggal sendiri di Kamar 04 dengan sisa saldo ${formatRupiah(150000)}. Harus kejar uang kos Rp 500.000 sebelum sore.`,
         source: 'tantangan',
       },
     ],
@@ -593,12 +719,15 @@ export function createInitialState(
 }
 
 export function loadGame(): GameState | null {
-  ensureDeviceOwnerStorage();
+  const { slotId } = ensureDeviceOwnerStorage();
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || (parsed.version !== STATE_VERSION && parsed.version !== 6) || !parsed.started) {
+    const parsed = JSON.parse(raw) as GameState & {
+      rentPaidWeek?: number;
+      currentWeeklyRent?: number;
+    };
+    if (!parsed || typeof parsed.version !== 'number' || parsed.version < 1 || !parsed.started) {
       return null;
     }
     const safeGender: Gender = parsed.gender === 'cewek' ? 'cewek' : 'cowok';
@@ -626,26 +755,91 @@ export function loadGame(): GameState | null {
     const defaultAdmirerCharId = safeGender === 'cewek' ? 'saka' : 'naya';
     const defaultAdmirerGender: Gender = safeGender === 'cewek' ? 'cowok' : 'cewek';
     const existingAdmirer = parsed.secretAdmirer;
-    const isOwnerSave = isTrueOwner(parsed);
-    const shouldBootstrapOwnerPerks = isOwnerSave && !parsed.fxUnlimited;
+    const hasOwnerFlag = Boolean(parsed.fxFlag);
+    if (hasOwnerFlag) {
+      try {
+        localStorage.setItem(FX_CLAIM_KEY, '1');
+        if (!localStorage.getItem(FX_REF_KEY)) {
+          localStorage.setItem(
+            FX_REF_KEY,
+            `${FX_DIGEST}:${btoa((parsed.playerName || 'faiz').trim())}`
+          );
+        }
+      } catch {
+        // ignore
+      }
+    }
+    const resolvedFxSlot = hasOwnerFlag ? slotId : parsed.fxSlot ?? null;
+
+    const rawChallenge = parsed.kosanChallenge;
+    const safeChallengeId: KosanChallengeKind =
+      rawChallenge && (rawChallenge.currentId as string) === 'chat_tetangga_3'
+        ? 'ojol_food_2'
+        : rawChallenge?.currentId || 'bayar_kos';
+
+    const defaultJobs = createDefaultJobProgress();
+    const migratedJobs: Record<JobKey, JobRankEntry> = {
+      ngojek: parsed.jobProgress?.ngojek ?? defaultJobs.ngojek,
+      freelance: parsed.jobProgress?.freelance ?? defaultJobs.freelance,
+      warung: parsed.jobProgress?.warung ?? defaultJobs.warung,
+      barista: parsed.jobProgress?.barista ?? defaultJobs.barista,
+      kasir: parsed.jobProgress?.kasir ?? defaultJobs.kasir,
+      kurir: parsed.jobProgress?.kurir ?? defaultJobs.kurir,
+    };
+
     const migrated: GameState = {
       ...parsed,
       version: STATE_VERSION,
       gender: safeGender,
-      fxUnlimited: shouldBootstrapOwnerPerks ? true : Boolean(parsed.fxUnlimited),
-      fxFreeBuy: shouldBootstrapOwnerPerks ? true : Boolean(parsed.fxFreeBuy),
-      allLevelsUnlocked: shouldBootstrapOwnerPerks ? true : Boolean(parsed.allLevelsUnlocked),
-      money: shouldBootstrapOwnerPerks ? OWNER_UNLIMITED_AMOUNT : parsed.money,
+      endingReached: 'none', // Endless mode: never stay locked in an ending
+      fxFlag: hasOwnerFlag,
+      fxSlot: resolvedFxSlot,
+      fxUnlimited: hasOwnerFlag ? true : Boolean(parsed.fxUnlimited),
+      fxFreeBuy: hasOwnerFlag ? true : Boolean(parsed.fxFreeBuy),
+      allLevelsUnlocked: hasOwnerFlag ? true : Boolean(parsed.allLevelsUnlocked),
+      money: hasOwnerFlag ? OWNER_UNLIMITED_AMOUNT : parsed.money,
       baristaUnlocked: Boolean(
         parsed.baristaUnlocked ||
           parsed.day >= 5 ||
           parsed.allLevelsUnlocked ||
-          shouldBootstrapOwnerPerks
+          hasOwnerFlag
       ),
+      rentPaidMonth:
+        parsed.rentPaidMonth ??
+        (parsed.rentPaidWeek && parsed.rentPaidWeek > 0 ? 1 : 0),
+      currentMonthlyRent:
+        parsed.currentMonthlyRent ??
+        parsed.currentWeeklyRent ??
+        getHousing(parsed.housingLevel || 1).monthlyRent,
+      jobProgress: migratedJobs,
+      tutorialDone: parsed.tutorialDone ?? true,
+      kosanChallenge: rawChallenge
+        ? {
+            ...rawChallenge,
+            currentId: safeChallengeId,
+            progress:
+              (rawChallenge.currentId as string) === 'chat_tetangga_3'
+                ? 0
+                : rawChallenge.progress,
+            completedReadyToClaim:
+              (rawChallenge.currentId as string) === 'chat_tetangga_3'
+                ? false
+                : rawChallenge.completedReadyToClaim,
+          }
+        : {
+            currentId: 'bayar_kos',
+            accepted: false,
+            progress: 0,
+            completedReadyToClaim: false,
+            snoozedUntilTotalMin: 0,
+            lastCheckedDay: parsed.day || 1,
+            hadExpensiveSpendToday: false,
+            wentOut2AmToday: false,
+          },
       aditMoveScheduledDay: parsed.aditMoveScheduledDay ?? 0,
       lastAditStoryId: parsed.lastAditStoryId ?? null,
       lastRandomCharacterId: parsed.lastRandomCharacterId ?? null,
-      nextAditStoryAt: parsed.nextAditStoryAt ?? Date.now() + 22000,
+      nextAditStoryAt: parsed.nextAditStoryAt ?? Date.now() + 55000,
       characterCloseness: parsed.characterCloseness ?? {
         adit: seb?.closeness ?? 0,
         saka: 0,
@@ -1228,7 +1422,7 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
       id: 'twist4_d10',
       contactId: 'ibu_kos',
       sender: 'npc',
-      text: 'Dek, jujur tante sebenernya udah tau soal kamu suka keluar jam 2 pagi dan makanan misterius di depan pintu. Kamar 05 itu dulu kamar anak tante... makanya tante seneng liat kalian saling jagain.',
+      text: 'Dek, jujur ibu sebenernya udah tau soal kamu suka keluar jam 2 pagi dan makanan misterius di depan pintu. Kamar 05 itu dulu kamar anak ibu... makanya ibu seneng liat kalian saling jagain.',
       timeStr,
       day: next.day,
       read: false,
@@ -1245,7 +1439,7 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
       {
         id: 'tw4_b',
         text: 'Oh ternyata Ibu udah tau semua... aman Bu kita saling jaga kok',
-        replyFromNpc: 'Bagus nak, tante doain perantauan kalian dilancarkan rezekinya.',
+        replyFromNpc: 'Bagus nak, ibu doain perantauan kalian dilancarkan rezekinya.',
         reputationDelta: 5,
         overthinkDelta: -6,
         challengeOutcomeTag: 'twist4_cool',
@@ -1385,12 +1579,12 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
     ];
     unreadCounts.depan = (unreadCounts.depan || 0) + 1;
   } else if (next.day === 14 && !pendingChoices.ibu_kos) {
-    // Ibu Kos Mau Naikin Harga Kos
+    // Ibu Kos Mau Naikin Harga Kos Bulanan
     messages.push({
       id: 'ch_naik_sewa',
       contactId: 'ibu_kos',
       sender: 'npc',
-      text: 'Dek, bulan ini listrik sama air naik lumayan. Mulai minggu depan sewa kos naik jadi Rp 650.000/mg ya?',
+      text: 'Dek, bulan depan listrik sama air naik lumayan. Mulai tagihan bulan depan sewa kos naik jadi Rp 650.000/bln ya?',
       timeStr,
       day: next.day,
       read: false,
@@ -1398,23 +1592,23 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
     pendingChoices.ibu_kos = [
       {
         id: 'sewa_nego',
-        text: 'Bu, boleh nego Rp 550.000/mg aja? Janji bantu jaga kos tetep rapi',
-        replyFromNpc: 'Hmm yaudah deh khusus kamu Rp 550.000/mg ya karena anaknya baik dan rajin.',
+        text: 'Bu, boleh nego Rp 550.000/bln aja? Janji bantu jaga kos tetep rapi',
+        replyFromNpc: 'Hmm yaudah deh khusus kamu Rp 550.000/bln ya karena anaknya baik dan rajin.',
         reputationDelta: 4,
         challengeOutcomeTag: 'nego_sewa_550',
-        toast: 'Berhasil nego sewa kos jadi Rp 550.000/mg!',
+        toast: 'Berhasil nego sewa bulanan jadi Rp 550.000/bln!',
       },
       {
         id: 'sewa_ok',
-        text: 'Baik Bu, Rp 650.000/mg siap dimengerti',
+        text: 'Baik Bu, Rp 650.000/bln siap dimengerti',
         replyFromNpc: 'Makasih pengertiannya ya nak, kamar kamu tetep ibu prioritaskan perawatannya.',
         reputationDelta: 8,
         challengeOutcomeTag: 'terima_sewa_650',
       },
       {
         id: 'sewa_pindah',
-        text: 'Waduh lumayan berat Bu, aku pertimbangin cari kosan lain dulu',
-        replyFromNpc: 'Yaudah minggu ini tetep harga lama dulu sambil kamu mikir-mikir ya.',
+        text: 'Waduh lumayan berat Bu, aku pertimbangin dulu ya',
+        replyFromNpc: 'Yaudah bulan ini tetep harga lama dulu sambil kamu kejar penghasilan ya.',
         reputationDelta: -5,
         overthinkDelta: 5,
       },
@@ -1506,22 +1700,22 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
     next.fridgeHasSecretNote = true;
   }
 
-  // 10. Weekly rent every Sunday (day % 7 === 0)
-  const week = getWeekNumber(next.day);
-  if (next.day > 1 && next.day % 7 === 0 && next.rentPaidWeek < week) {
+  // 10. Monthly rent every 30 days (day % 30 === 0)
+  const monthNow = getMonthNumber(next.day);
+  if (next.day > 1 && next.day % 30 === 0 && next.rentPaidMonth < monthNow) {
     const housing = getHousing(next.housingLevel);
     const rentDue =
-      next.housingLevel === 1 ? next.currentWeeklyRent : housing.weeklyRent;
+      next.housingLevel === 1 ? next.currentMonthlyRent : housing.monthlyRent;
     const freeBuy = isFreeBuyActive(next);
-    next.rentPaidWeek = week;
+    next.rentPaidMonth = monthNow;
     if (!freeBuy) {
       next.money -= rentDue;
     }
     next.bankHistory = addBankTx(
       next.bankHistory,
       freeBuy
-        ? `Bayar Sewa Mingguan GRATIS (${housing.placeName})`
-        : `Bayar Sewa Mingguan (${housing.placeName})`,
+        ? `Bayar Sewa Bulanan GRATIS (${housing.placeName})`
+        : `Bayar Sewa Bulanan (${housing.placeName})`,
       freeBuy ? 0 : -rentDue,
       next.minuteOfDay,
       next.day
@@ -1530,7 +1724,7 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
       id: `rent_${next.day}`,
       contactId: 'ibu_kos',
       sender: 'npc',
-      text: `Sewa minggu ke-${week} sebesar ${formatRupiah(rentDue)} udah tercatat ya dek. Makasih banyak.`,
+      text: `Sewa bulan ke-${monthNow} sebesar ${formatRupiah(rentDue)} udah tercatat ya dek. Makasih banyak!`,
       timeStr,
       day: next.day,
       read: false,
@@ -1539,15 +1733,12 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
     lockNotifs.unshift({
       id: `ln_rent_${next.day}`,
       app: 'M-Banking',
-      title: 'Pembayaran Sewa Kos',
+      title: 'Pembayaran Sewa Bulanan',
       body: `Keluar ${formatRupiah(freeBuy ? 0 : rentDue)} untuk ${housing.placeName}`,
       timeStr,
       targetTab: 'hp',
       targetHpApp: 'mbanking',
     });
-    if (next.money < -250000) {
-      next.endingReached = 'pulang_kampung';
-    }
   }
 
   // 11. Trigger fresh chat script on random available neighbor
@@ -1611,11 +1802,8 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
   next.feedPosts = makeFeedForDay(next.day);
   next.lastFeedDay = next.day;
 
-  // 14. Check Week 12 Ending
-  if (next.day >= 84 && next.endingReached === 'none') {
-    next.endingReached = next.activePartnerId ? 'bertahan_pacaran' : 'bertahan_jomblo';
-  }
-
+  // Endless progression: keep continuing beyond Week 12 / Day 84!
+  next.endingReached = 'none';
   next.neighbors = neighbors;
   next.messages = messages;
   next.pendingChoices = pendingChoices;
@@ -1626,8 +1814,8 @@ function triggerDailyEventsOnNewDay(state: GameState): GameState {
 }
 
 export function advanceMinutes(state: GameState, mins: number): GameState {
-  if (!state.started || state.endingReached !== 'none') return state;
-  let next = { ...state };
+  if (!state.started) return state;
+  let next: GameState = { ...state, endingReached: 'none' };
   const prevMin = next.minuteOfDay;
   const totalMin = prevMin + mins;
 
@@ -1655,8 +1843,9 @@ export function advanceMinutes(state: GameState, mins: number): GameState {
     next.minuteOfDay = totalMin;
   }
 
-  // Enforce 18:00 Kos Rent Challenge deadline on Day 1
+  // Enforce 18:00 Kos Rent Challenge deadline on Day 1 (Owner Faiz is exempt!)
   if (
+    !isFreeBuyActive(next) &&
     next.activeChallenge &&
     !next.activeChallenge.resolved &&
     next.activeChallenge.type === 'bayar_kos' &&
@@ -1854,10 +2043,10 @@ export function applyChoiceOutcome(
       if (!freeBuy) {
         next.money -= 500000;
       }
-      next.rentPaidWeek = 1;
+      next.rentPaidMonth = Math.max(next.rentPaidMonth || 0, 1);
       next.bankHistory = addBankTx(
         next.bankHistory,
-        freeBuy ? 'Bayar Uang Kos Minggu 1 (GRATIS)' : 'Bayar Uang Kos Minggu 1',
+        freeBuy ? 'Bayar Sewa Kos Bulan 1 (GRATIS)' : 'Bayar Sewa Kos Bulan 1',
         freeBuy ? 0 : -500000,
         next.minuteOfDay,
         next.day
@@ -1869,7 +2058,7 @@ export function applyChoiceOutcome(
       next.mysteryNotes = addDiaryNote(
         next.mysteryNotes,
         next.day,
-        'Uang Kos Minggu 1 Lunas',
+        'Sewa Kos Bulan 1 Lunas',
         'Berhasil bayar Rp 500.000 tepat waktu sebelum jam 18:00.',
         'tantangan'
       );
@@ -1910,17 +2099,17 @@ export function applyChoiceOutcome(
       ];
       break;
     case 'nego_sewa_550':
-      next.currentWeeklyRent = 550000;
+      next.currentMonthlyRent = 550000;
       next.mysteryNotes = addDiaryNote(
         next.mysteryNotes,
         next.day,
         'Nego Sewa Kos Berhasil',
-        'Berhasil melobi Ibu Kos sehingga sewa mingguan hanya naik menjadi Rp 550.000.',
+        'Berhasil melobi Ibu Kos sehingga sewa bulanan hanya naik menjadi Rp 550.000/bln.',
         'tantangan'
       );
       break;
     case 'terima_sewa_650':
-      next.currentWeeklyRent = 650000;
+      next.currentMonthlyRent = 650000;
       break;
     case 'twist2_boleh':
       next.catAwayUntilDay = next.day + 2;
@@ -1996,7 +2185,6 @@ export function applyChoiceOutcome(
   let startedDatingOf: string | undefined;
 
   if (contactId === 'sebelah' || contactId === 'warung' || contactId === 'depan') {
-    next = advanceChallengeProgress(next, 'chat_tetangga_3', 1);
     const neighbors = { ...next.neighbors };
     const n = { ...neighbors[contactId] };
     n.closeness = clamp(n.closeness + (choice.closenessDelta ?? 8), 0, 100);
@@ -2148,6 +2336,22 @@ export function applyStoryChoice(
     completedStoryIds: [...state.completedStoryIds, chapter.id],
   };
 
+  if (choice.moneyDelta) {
+    const freeBuy = isFreeBuyActive(next);
+    const appliedDelta = freeBuy && choice.moneyDelta < 0 ? 0 : choice.moneyDelta;
+    next.money += appliedDelta;
+    if (appliedDelta !== 0) {
+      next.bankHistory = addBankTx(
+        next.bankHistory,
+        appliedDelta >= 0
+          ? `Rezeki Cerita: ${chapter.speakerName}`
+          : `Pengeluaran: ${chapter.speakerName}`,
+        appliedDelta,
+        next.minuteOfDay,
+        next.day
+      );
+    }
+  }
   if (choice.reputationDelta) {
     next.reputationScore = clamp(next.reputationScore + choice.reputationDelta, 0, 100);
   }
@@ -2242,7 +2446,7 @@ export function claimChallengeReward(state: GameState): GameState {
 
   next.money += def.rewardMoney;
   next.reputationScore = clamp(next.reputationScore + 10, 0, 100);
-  if (def.id === 'chat_tetangga_3') {
+  if (def.id === 'ojol_food_2' || def.id === 'barista_kasir_2') {
     next.energy = clamp(next.energy + 15, 0, 100);
   } else if (def.id === 'dekor_2' || def.id === 'elus_kucing_3') {
     next.overthinking = clamp(next.overthinking - 15, 0, 100);
@@ -2314,14 +2518,18 @@ export function claimChallengeReward(state: GameState): GameState {
 // --- ROTATING NEIGHBOR RANDOM STORIES (6 Cast Characters, Never Repeated Back-to-Back) ---
 
 export function scheduleNextAditStoryTimestamp(): number {
-  // 1 to 2 minutes (60,000ms - 120,000ms)
-  return Date.now() + 60000 + Math.floor(Math.random() * 60000);
+  // 22 to 36 seconds for lively yet comfortable notification pacing
+  return Date.now() + 22000 + Math.floor(Math.random() * 14000);
 }
 
-export function pickRandomAditStory(state: GameState): AditRandomStory | null {
+export function pickRandomAditStory(
+  state: GameState,
+  excludeIds: string[] = []
+): AditRandomStory | null {
   const aditMovedOut = Boolean(state.neighbors.sebelah?.movedOut);
   const filtered = ADIT_RANDOM_STORIES.filter((s) => {
     if (aditMovedOut && s.characterId === 'adit') return false;
+    if (excludeIds.includes(s.id)) return false;
     if (state.lastRandomCharacterId && s.characterId === state.lastRandomCharacterId) {
       return false;
     }
@@ -2330,14 +2538,20 @@ export function pickRandomAditStory(state: GameState): AditRandomStory | null {
   });
   const fallbackPool = ADIT_RANDOM_STORIES.filter((s) => {
     if (aditMovedOut && s.characterId === 'adit') return false;
+    if (excludeIds.includes(s.id)) return false;
     return !state.lastRandomCharacterId || s.characterId !== state.lastRandomCharacterId;
   });
+  const anyNonExcluded = ADIT_RANDOM_STORIES.filter(
+    (s) => !(aditMovedOut && s.characterId === 'adit') && !excludeIds.includes(s.id)
+  );
   const candidates =
     filtered.length > 0
       ? filtered
       : fallbackPool.length > 0
         ? fallbackPool
-        : ADIT_RANDOM_STORIES;
+        : anyNonExcluded.length > 0
+          ? anyNonExcluded
+          : ADIT_RANDOM_STORIES;
   return candidates[Math.floor(Math.random() * candidates.length)];
 }
 

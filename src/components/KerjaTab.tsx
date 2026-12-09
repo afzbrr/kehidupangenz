@@ -5,17 +5,25 @@ import {
   Coffee,
   Laptop,
   Lock,
+  MessageCircle,
   Package,
+  Receipt,
   ShoppingCart,
   Star,
   Store,
+  TrendingUp,
   Volume2,
   Wrench,
 } from 'lucide-react';
-import { formatRupiah, isFreeBuyActive } from '../engine';
-import type { GameState } from '../types';
+import { formatRupiah, getJobRankInfo, isFreeBuyActive, scaleJobPay } from '../engine';
+import type { GameState, JobKey } from '../types';
 import { BaristaCafe3D } from './BaristaCafe3D';
-import { FreelanceDesk3D } from './FreelanceDesk3D';
+import {
+  FreelanceDesk3D,
+  type FreelanceExportOption,
+  type FreelanceGradeOption,
+  type FreelanceLayoutOption,
+} from './FreelanceDesk3D';
 import { KurirRoad3D } from './KurirRoad3D';
 import { Minimarket3D, type MinimarketItemDef } from './Minimarket3D';
 import { NgojekRoad3D } from './NgojekRoad3D';
@@ -24,6 +32,7 @@ import { Warung3D } from './Warung3D';
 interface KerjaTabProps {
   state: GameState;
   onJobComplete: (params: {
+    jobKey: JobKey;
     title: string;
     money: number;
     energyCost: number;
@@ -33,6 +42,7 @@ interface KerjaTabProps {
     overthinkDelta?: number;
     reputationDelta?: number;
     fridgeFoodDelta?: number;
+    isFoodDelivery?: boolean;
   }) => void;
   onPayExpense: (title: string, amount: number, repDelta?: number) => boolean;
   onBanOjol: () => void;
@@ -47,18 +57,68 @@ type NgojekPhase =
   | 'offer'
   | 'missed'
   | 'pickup'
+  | 'queueing'
   | 'dropoff'
   | 'breakdown'
   | 'done';
+type NgojekOrderKind = 'ride' | 'food';
+type NgojekFilter = 'all' | 'ride' | 'food';
 type RoadEvent = 'clear' | 'rain' | 'jam' | 'chatty';
-type FreelanceTaskType = 'desain' | 'ketik' | 'edit';
+type FreelanceTaskType = 'desain' | 'edit';
 type FreelancePhase = 'typing' | 'offer' | 'rejected' | 'work' | 'angry' | 'paid';
+
+interface FoodOrderPreset {
+  resto: string;
+  items: string;
+  dropoff: string;
+  basePay: number;
+}
+
+const FOOD_ORDER_PRESETS: FoodOrderPreset[] = [
+  {
+    resto: 'Ayam Geprek Mas Adit',
+    items: '2x Geprek Keju + 2x Es Teh Jumbo',
+    dropoff: 'Kos Mawar Kamar 04',
+    basePay: 30000,
+  },
+  {
+    resto: 'Bakmi Jowo Bu Sri',
+    items: '1x Bakmi Godog Spesial + Jeruk Hangat',
+    dropoff: 'Apartemen Melati Tower B',
+    basePay: 34000,
+  },
+  {
+    resto: 'Kopi Kenangan Rindu',
+    items: '2x Es Kopi Susu Aren + 1x Croissant',
+    dropoff: 'Kantor Creative Hub Lt. 3',
+    basePay: 32000,
+  },
+  {
+    resto: 'Martabak Pecenongan 78',
+    items: '1x Martabak Coklat Keju Kacang + Thai Tea',
+    dropoff: 'Rumah Blok D No. 11',
+    basePay: 36000,
+  },
+];
+
+const QUEUE_STATUS_TEXT: Record<number, string> = {
+  4: 'Kasir lagi input pesananmu ke sistem dapur...',
+  3: 'Koki lagi masak pesanan & racik minuman...',
+  2: 'Pesanan lagi dibungkus & disegel plastik aman...',
+  1: 'Tinggal cek struk & masukin ke tas thermal!',
+};
 
 const PASSENGER_LINES = [
   'Kak buruan dikit ya, udah telat masuk kelas nih!',
   'Lewat jalan tikus aja kak biar gak kena lampu merah.',
   'Santai aja kak bawanya, saya gak buru-buru kok.',
   'Kak, kalau ujan berteduh bentar gapapa ya.',
+];
+
+const FOOD_CUSTOMER_LINES = [
+  'Makasih banyak ya kak udah sabar ngantri di restonya!',
+  'Jangan lupa sambalnya dipisah ya kak, nanti ku kasih bintang 5!',
+  'Hati-hati di jalan kak, es tehnya jangan sampai tumpah ya.',
 ];
 
 const CHATTY_LINES = [
@@ -80,10 +140,22 @@ const DESIGN_PALETTES = [
   },
 ];
 
-const KETIK_CAPTIONS = [
-  'akhir bulan tetep estetik walau saldo kritis',
-  'kerja keras dulu biar bisa beli kopi tanpa liat harga',
-  'overthinking jam dua pagi ditemani mie rebus hangat',
+const LAYOUT_LIST: FreelanceLayoutOption[] = [
+  'Minimalis Clean',
+  'Bold Neon Promo',
+  'Estetik Hangat',
+];
+
+const STICKER_PAIRS: string[][] = [
+  ['Gratis Ongkir', 'Best Seller'],
+  ['Promo Gajian', 'Limited Edition'],
+];
+
+const GRADE_LIST: FreelanceGradeOption[] = ['Warm Cozy', 'Neon Pop', 'Crisp Daylight'];
+const EXPORT_LIST: FreelanceExportOption[] = [
+  'IG Story 9:16',
+  'Feed Poster 4:5',
+  'Banner Web 16:9',
 ];
 
 const SHELF_ITEMS = [
@@ -133,7 +205,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
 }) => {
   const [mode, setMode] = useState<JobMode>('menu');
 
-  // Ngojek state
+  // Ngojek state (Penumpang + Antar Makanan & Antrean Resto)
+  const [ngojekFilter, setNgojekFilter] = useState<NgojekFilter>('all');
+  const [ngojekOrderKind, setNgojekOrderKind] = useState<NgojekOrderKind>('ride');
+  const [foodPreset, setFoodPreset] = useState<FoodOrderPreset>(FOOD_ORDER_PRESETS[0]);
+  const [queuePos, setQueuePos] = useState(4);
+  const [queueChatSent, setQueueChatSent] = useState(false);
+  const [queueReceiptChecked, setQueueReceiptChecked] = useState(false);
   const [ngojekPhase, setNgojekPhase] = useState<NgojekPhase>('searching');
   const [offerSecs, setOfferSecs] = useState(10);
   const [roadEvent, setRoadEvent] = useState<RoadEvent>('clear');
@@ -143,18 +221,27 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
   const [passengerQuote, setPassengerQuote] = useState('');
   const [ngojekReward, setNgojekReward] = useState({ fare: 0, tip: 0, stars: 5 });
 
-  // Freelance state
+  // Freelance state (Desain 3-step & Edit 3-step only)
   const [flType, setFlType] = useState<FreelanceTaskType>('desain');
   const [flPhase, setFlPhase] = useState<FreelancePhase>('typing');
-  const [flPay, setFlPay] = useState(150000);
+  const [flPay, setFlPay] = useState(170000);
   const [flNegoUsed, setFlNegoUsed] = useState(false);
   const [flClientNote, setFlClientNote] = useState('');
-  const [selectedColors, setSelectedColors] = useState<string[]>([]);
-  const [ketikInput, setKetikInput] = useState('');
-  const [ketikTarget, setKetikTarget] = useState(KETIK_CAPTIONS[0]);
-  const [ketikTimer, setKetikTimer] = useState(25);
-  const [spottedDiffs, setSpottedDiffs] = useState<number[]>([]);
+  const [flHint, setFlHint] = useState<string | null>(null);
+  // Desain 3 steps
+  const [designStep, setDesignStep] = useState<1 | 2 | 3>(1);
   const [designSetIdx, setDesignSetIdx] = useState(0);
+  const [selectedColors, setSelectedColors] = useState<string[]>([]);
+  const [designTargetLayout, setDesignTargetLayout] = useState<FreelanceLayoutOption>('Minimalis Clean');
+  const [selectedLayout, setSelectedLayout] = useState<FreelanceLayoutOption | null>(null);
+  const [designTargetStickers, setDesignTargetStickers] = useState<string[]>(STICKER_PAIRS[0]);
+  const [selectedStickers, setSelectedStickers] = useState<string[]>([]);
+  // Edit 3 steps
+  const [editStep, setEditStep] = useState<1 | 2 | 3>(1);
+  const [editTargetGrade, setEditTargetGrade] = useState<FreelanceGradeOption>('Warm Cozy');
+  const [selectedGrade, setSelectedGrade] = useState<FreelanceGradeOption | null>(null);
+  const [spottedDiffs, setSpottedDiffs] = useState<number[]>([]);
+  const [editTargetExport, setEditTargetExport] = useState<FreelanceExportOption>('IG Story 9:16');
 
   // Jaga Warung state
   const [warungRound, setWarungRound] = useState(1);
@@ -180,13 +267,17 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
   const [kasirPriceChoices, setKasirPriceChoices] = useState<number[]>([]);
   const [kasirFeedback, setKasirFeedback] = useState<string | null>(null);
   const [kasirStage, setKasirStage] = useState<'scan' | 'pay' | 'done'>('scan');
+  const [kasirEarned, setKasirEarned] = useState(50000);
 
   // Kurir Paket state
   const [kurirRound, setKurirRound] = useState(1);
   const [kurirProgress, setKurirProgress] = useState(0);
   const [kurirStage, setKurirStage] = useState<'drive' | 'detour' | 'delivered' | 'done'>('drive');
   const [kurirBonusTip, setKurirBonusTip] = useState(0);
+  const [kurirTotalEarned, setKurirTotalEarned] = useState(40000);
   const [kurirDetourChecked, setKurirDetourChecked] = useState(false);
+
+  const shiftsOf = (k: JobKey) => state.jobProgress?.[k]?.shifts ?? 0;
 
   const isSickToday = state.cannotWorkOnDay === state.day;
   const isOjolBannedToday = state.ojolBannedOnDay === state.day;
@@ -197,9 +288,26 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
     Boolean(state.allLevelsUnlocked) ||
     isFreeBuyActive(state);
 
-  // --- NGOJEK LOGIC ---
-  const startNgojek = () => {
+  // --- NGOJEK LOGIC (PENUMPANG & ANTAR MAKANAN + ANTREAN) ---
+  const startNgojek = (overrideFilter?: NgojekFilter) => {
+    const activeFilter = overrideFilter ?? ngojekFilter;
+    const pickedKind: NgojekOrderKind =
+      activeFilter === 'food'
+        ? 'food'
+        : activeFilter === 'ride'
+          ? 'ride'
+          : Math.random() < 0.55
+            ? 'food'
+            : 'ride';
+    const pickedFood =
+      FOOD_ORDER_PRESETS[Math.floor(Math.random() * FOOD_ORDER_PRESETS.length)];
+
     setMode('ngojek');
+    setNgojekOrderKind(pickedKind);
+    setFoodPreset(pickedFood);
+    setQueuePos(4);
+    setQueueChatSent(false);
+    setQueueReceiptChecked(false);
     setNgojekPhase('searching');
     setOfferSecs(10);
     setHornCount(0);
@@ -210,13 +318,15 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
 
   useEffect(() => {
     if (mode !== 'ngojek') return;
+
     if (ngojekPhase === 'searching') {
       const t = setTimeout(() => {
         setOfferSecs(10);
         setNgojekPhase('offer');
-      }, 2200);
+      }, 1700);
       return () => clearTimeout(t);
     }
+
     if (ngojekPhase === 'offer') {
       if (offerSecs <= 0) {
         setNgojekPhase('missed');
@@ -225,8 +335,14 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
       const t = setTimeout(() => setOfferSecs((s) => s - 1), 1000);
       return () => clearTimeout(t);
     }
+
     if (ngojekPhase === 'pickup') {
       const t = setTimeout(() => {
+        if (ngojekOrderKind === 'food') {
+          setQueuePos(4);
+          setNgojekPhase('queueing');
+          return;
+        }
         setPassengerQuote(
           PASSENGER_LINES[Math.floor(Math.random() * PASSENGER_LINES.length)]
         );
@@ -236,81 +352,126 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         setRideProgress(0);
         setBreakdownChecked(false);
         setNgojekPhase('dropoff');
-      }, 2200);
+      }, 1800);
       return () => clearTimeout(t);
     }
+
+    if (ngojekPhase === 'queueing') {
+      if (queuePos <= 0) {
+        setPassengerQuote(
+          FOOD_CUSTOMER_LINES[Math.floor(Math.random() * FOOD_CUSTOMER_LINES.length)]
+        );
+        const events: RoadEvent[] = ['clear', 'rain', 'jam'];
+        setRoadEvent(events[Math.floor(Math.random() * events.length)]);
+        setHornCount(0);
+        setRideProgress(0);
+        setBreakdownChecked(false);
+        setNgojekPhase('dropoff');
+        return;
+      }
+      const t = setTimeout(() => setQueuePos((q) => Math.max(0, q - 1)), 2100);
+      return () => clearTimeout(t);
+    }
+
     if (ngojekPhase === 'dropoff') {
       if (roadEvent === 'jam' && hornCount < 3) return;
       if (!breakdownChecked && rideProgress >= 42 && rideProgress < 55) {
         setBreakdownChecked(true);
-        if (Math.random() < 0.25) {
+        if (Math.random() < 0.22) {
           setNgojekPhase('breakdown');
           return;
         }
       }
       if (rideProgress >= 100) {
-        const fare = 24000 + Math.floor(Math.random() * 14) * 1000;
-        const tip =
-          Math.random() < 0.5 ? 5000 + Math.floor(Math.random() * 5) * 1000 : 0;
+        const shifts = shiftsOf('ngojek');
+        const rawFare =
+          ngojekOrderKind === 'food'
+            ? foodPreset.basePay
+            : 25000 + Math.floor(Math.random() * 14) * 1000;
+        const rawTip =
+          (ngojekOrderKind === 'food' && queueChatSent ? 6000 : 0) +
+          (Math.random() < 0.5 ? 5000 + Math.floor(Math.random() * 5) * 1000 : 0);
+        const fare = scaleJobPay(rawFare, shifts);
+        const tip = scaleJobPay(rawTip, shifts);
         setNgojekReward({ fare, tip, stars: 5 });
         onJobComplete({
-          title: 'Tarikan Ngojek Selesai',
+          jobKey: 'ngojek',
+          title:
+            ngojekOrderKind === 'food'
+              ? `Antar Makanan (${foodPreset.resto})`
+              : 'Tarikan Ngojek Selesai',
           money: fare + tip,
           energyCost: 11,
           batteryCost: 6,
           quotaCost: 4,
-          minutes: 35,
+          minutes: ngojekOrderKind === 'food' ? 40 : 35,
           overthinkDelta: -2,
+          isFoodDelivery: ngojekOrderKind === 'food',
         });
         setNgojekPhase('done');
         return;
       }
-      const stepMs = roadEvent === 'rain' ? 220 : 140;
+      const stepMs = roadEvent === 'rain' ? 210 : 135;
       const t = setTimeout(() => setRideProgress((p) => Math.min(100, p + 6)), stepMs);
       return () => clearTimeout(t);
     }
-  }, [mode, ngojekPhase, offerSecs, roadEvent, hornCount, rideProgress, breakdownChecked]);
+  }, [
+    mode,
+    ngojekPhase,
+    offerSecs,
+    roadEvent,
+    hornCount,
+    rideProgress,
+    breakdownChecked,
+    ngojekOrderKind,
+    queuePos,
+    queueChatSent,
+    foodPreset,
+  ]);
 
-  // --- FREELANCE LOGIC ---
-  const startFreelance = () => {
-    const types: FreelanceTaskType[] = ['desain', 'ketik', 'edit'];
-    const picked = types[Math.floor(Math.random() * types.length)];
+  // --- FREELANCE LOGIC (DESAIN & EDIT ONLY) ---
+  const startFreelance = (preferredType?: FreelanceTaskType) => {
+    const picked: FreelanceTaskType =
+      preferredType ?? (Math.random() < 0.5 ? 'desain' : 'edit');
     const isAgency = state.careerPath === 'agency_tetap';
-    const basePay = isAgency
-      ? 320000
-      : picked === 'desain'
-        ? 160000
-        : picked === 'edit'
-          ? 140000
-          : 125000;
+    const rawBase = isAgency ? 320000 : picked === 'desain' ? 175000 : 160000;
+    const scaledPay = scaleJobPay(rawBase, shiftsOf('freelance'));
+
     setMode('freelance');
     setFlType(picked);
     setFlPhase('typing');
-    setFlPay(basePay);
+    setFlPay(scaledPay);
     setFlNegoUsed(false);
     setFlClientNote('');
-    setSelectedColors([]);
-    setKetikInput('');
-    setKetikTarget(KETIK_CAPTIONS[Math.floor(Math.random() * KETIK_CAPTIONS.length)]);
-    setKetikTimer(25);
-    setSpottedDiffs([]);
+    setFlHint(null);
+
+    // Reset Desain 3-stage state
+    setDesignStep(1);
     setDesignSetIdx(Math.floor(Math.random() * DESIGN_PALETTES.length));
+    setSelectedColors([]);
+    setDesignTargetLayout(LAYOUT_LIST[Math.floor(Math.random() * LAYOUT_LIST.length)]);
+    setSelectedLayout(null);
+    setDesignTargetStickers(STICKER_PAIRS[Math.floor(Math.random() * STICKER_PAIRS.length)]);
+    setSelectedStickers([]);
+
+    // Reset Edit 3-stage state
+    setEditStep(1);
+    setEditTargetGrade(GRADE_LIST[Math.floor(Math.random() * GRADE_LIST.length)]);
+    setSelectedGrade(null);
+    setSpottedDiffs([]);
+    setEditTargetExport(EXPORT_LIST[Math.floor(Math.random() * EXPORT_LIST.length)]);
   };
 
   useEffect(() => {
     if (mode !== 'freelance') return;
     if (flPhase === 'typing') {
-      const t = setTimeout(() => setFlPhase('offer'), 1600);
+      const t = setTimeout(() => setFlPhase('offer'), 1400);
       return () => clearTimeout(t);
     }
-    if (flPhase === 'work' && flType === 'ketik' && ketikTimer > 0) {
-      const t = setTimeout(() => setKetikTimer((s) => s - 1), 1000);
-      return () => clearTimeout(t);
-    }
-  }, [mode, flPhase, flType, ketikTimer]);
+  }, [mode, flPhase]);
 
   const finishFreelance = () => {
-    if (!state.clientLostForever && state.careerPath !== 'agency_tetap' && Math.random() < 0.25) {
+    if (!state.clientLostForever && state.careerPath !== 'agency_tetap' && Math.random() < 0.2) {
       setFlPhase('angry');
       return;
     }
@@ -319,6 +480,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         ? 'Project Agency Tetap'
         : `Transfer Freelance (${flType.toUpperCase()})`;
     onJobComplete({
+      jobKey: 'freelance',
       title: label,
       money: flPay,
       energyCost: 14,
@@ -349,11 +511,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
 
   const finishWarungShift = (totalBonus: number) => {
     const isOwner = state.careerPath === 'pemilik_warung';
-    const basePay = (isOwner ? 120000 : 45000) + totalBonus;
-    setWarungEarned(basePay);
+    const rawPay = (isOwner ? 120000 : 45000) + totalBonus;
+    const finalPay = scaleJobPay(rawPay, shiftsOf('warung'));
+    setWarungEarned(finalPay);
     onJobComplete({
+      jobKey: 'warung',
       title: isOwner ? 'Omzet Bersih Warung Sendiri' : 'Gaji Shift Jaga Warung',
-      money: basePay,
+      money: finalPay,
       energyCost: 13,
       batteryCost: 4,
       quotaCost: 2,
@@ -438,11 +602,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
 
   const finishBaristaShift = (extraTip: number) => {
     const gotCoffee = Math.random() < 0.65;
-    setBaristaBonusTip(extraTip);
+    const finalPay = scaleJobPay(60000 + extraTip, shiftsOf('barista'));
+    setBaristaBonusTip(finalPay);
     setBaristaGotFreeCoffee(gotCoffee);
     onJobComplete({
+      jobKey: 'barista',
       title: 'Shift Barista Coffee Shop',
-      money: 60000 + extraTip,
+      money: finalPay,
       energyCost: 13,
       batteryCost: 3,
       quotaCost: 2,
@@ -492,9 +658,12 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
       return;
     }
     if (kasirRound >= 3) {
+      const finalPay = scaleJobPay(50000, shiftsOf('kasir'));
+      setKasirEarned(finalPay);
       onJobComplete({
+        jobKey: 'kasir',
         title: 'Shift Kasir Minimarket',
-        money: 50000,
+        money: finalPay,
         energyCost: 12,
         batteryCost: 3,
         quotaCost: 2,
@@ -537,10 +706,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
   const handleKurirDeliver = () => {
     if (kurirRound >= 3) {
       const tip = Math.random() < 0.7 ? 10000 : 5000;
+      const finalPay = scaleJobPay(40000 + tip, shiftsOf('kurir'));
       setKurirBonusTip(tip);
+      setKurirTotalEarned(finalPay);
       onJobComplete({
+        jobKey: 'kurir',
         title: 'Antar Paket Kurir Express',
-        money: 40000 + tip,
+        money: finalPay,
         energyCost: 12,
         batteryCost: 5,
         quotaCost: 4,
@@ -556,10 +728,38 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
     }
   };
 
+  const renderRankBadge = (jobKey: JobKey) => {
+    const curShifts = shiftsOf(jobKey);
+    const info = getJobRankInfo(curShifts);
+    const nextGoal = info.nextAtShifts;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 text-[10px] font-extrabold">
+          <TrendingUp className="w-3 h-3" />
+          Lv.{info.rank} {info.title}
+        </span>
+        <span className="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
+          Gaji {info.multiplier}x
+        </span>
+        <span className="text-[10px] font-bold text-slate-400">
+          {nextGoal ? `${curShifts}/${nextGoal} shift naik pangkat` : `${curShifts} shift (MAX)`}
+        </span>
+      </div>
+    );
+  };
+
   // --- RENDER MENU ---
   if (mode === 'menu') {
     const isAgency = state.careerPath === 'agency_tetap';
     const isWarungOwner = state.careerPath === 'pemilik_warung';
+
+    const ngojekMin = scaleJobPay(25000, shiftsOf('ngojek'));
+    const ngojekMax = scaleJobPay(42000, shiftsOf('ngojek'));
+    const flPayPreview = scaleJobPay(isAgency ? 320000 : 160000, shiftsOf('freelance'));
+    const warungPayPreview = scaleJobPay(isWarungOwner ? 120000 : 45000, shiftsOf('warung'));
+    const baristaPayPreview = scaleJobPay(60000, shiftsOf('barista'));
+    const kasirPayPreview = scaleJobPay(50000, shiftsOf('kasir'));
+    const kurirPayPreview = scaleJobPay(40000, shiftsOf('kurir'));
 
     return (
       <div className="p-4 space-y-4 page-enter-3d">
@@ -569,10 +769,10 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               ? 'Kerja & Karir Staf Agency'
               : isWarungOwner
                 ? 'Kelola Warung & Kerja Sampingan'
-                : 'Kerja Serabutan Hari Ini'}
+                : 'Kerja & Naik Pangkat'}
           </h2>
           <p className="text-xs text-slate-600 mt-0.5">
-            Pilih kerjaan 3D interaktif buat isi saldo M-Banking kamu.
+            Makin sering kerja, pangkatmu naik dan gaji tiap shift ikut bertambah otomatis!
           </p>
         </div>
 
@@ -589,35 +789,40 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         )}
 
         <div className="space-y-3">
-          {/* 1. Ngojek */}
+          {/* 1. Ngojek (Penumpang + Antar Makanan & Antre Resto) */}
           <button
             type="button"
             disabled={!canWork || isOjolBannedToday}
-            onClick={startNgojek}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-center gap-4 cursor-pointer"
+            onClick={() => startNgojek()}
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-lime-200 to-green-300 text-[#365314] flex items-center justify-center shrink-0 shadow-sm">
               <Bike className="w-6 h-6" />
             </div>
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-extrabold text-[#111827]">Ngojek Online</h3>
-                <span className="text-[11px] font-extrabold text-emerald-700">Rp 25rb–40rb</span>
+                <h3 className="text-sm font-extrabold text-[#111827]">
+                  Ngojek &amp; Antar Makanan
+                </h3>
+                <span className="text-[11px] font-extrabold text-emerald-700 shrink-0 tabular-nums">
+                  {formatRupiah(ngojekMin)}–{formatRupiah(ngojekMax)}
+                </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
                 {isOjolBannedToday
                   ? 'Akun lagi kena suspend 1 hari gara-gara batalin orderan.'
-                  : 'Narik di jalan raya 3D, lewatin hujan & macet, dapetin ongkos + tip.'}
+                  : 'Narik penumpang atau antar makanan & minuman (pakai antre di resto!).'}
               </p>
+              {renderRankBadge('ngojek')}
             </div>
           </button>
 
-          {/* 2. Freelance */}
+          {/* 2. Freelance (Desain & Edit Interaktif) */}
           <button
             type="button"
             disabled={!canWork}
-            onClick={startFreelance}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-center gap-4 cursor-pointer"
+            onClick={() => startFreelance()}
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-200 to-blue-300 text-sky-900 flex items-center justify-center shrink-0 shadow-sm">
               <Laptop className="w-6 h-6" />
@@ -625,17 +830,18 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-[#111827]">
-                  {isAgency ? 'Project Staf Tetap Agency' : 'Freelance Desain & Konten'}
+                  {isAgency ? 'Project Staf Tetap Agency' : 'Freelance Desain & Edit'}
                 </h3>
-                <span className="text-[11px] font-extrabold text-sky-700">
-                  {isAgency ? 'Rp 320rb' : 'Rp 125rb+'}
+                <span className="text-[11px] font-extrabold text-sky-700 shrink-0 tabular-nums">
+                  {formatRupiah(flPayPreview)}+
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
                 {isAgency
-                  ? 'Kerjain brief tetap Agency berbayar tinggi di meja kerja 3D.'
-                  : 'Nego harga di HP meja, lalu beresin project desain, ketik, atau edit.'}
+                  ? 'Kerjain brief desain & editing tetap Agency berbayar tinggi di studio 3D.'
+                  : 'Nego bayaran di HP meja, lalu beresin 3 tahap studio desain grafis atau editing.'}
               </p>
+              {renderRankBadge('freelance')}
             </div>
           </button>
 
@@ -644,7 +850,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             type="button"
             disabled={!canWork}
             onClick={startWarung}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-center gap-4 cursor-pointer"
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-200 to-orange-300 text-amber-900 flex items-center justify-center shrink-0 shadow-sm">
               <Store className="w-6 h-6" />
@@ -654,22 +860,23 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 <h3 className="text-sm font-extrabold text-[#111827]">
                   {isWarungOwner ? 'Kelola Warung Sendiri' : 'Jaga Warung Tante'}
                 </h3>
-                <span className="text-[11px] font-extrabold text-amber-700">
-                  {isWarungOwner ? 'Rp 120rb+' : 'Rp 45rb+'}
+                <span className="text-[11px] font-extrabold text-amber-700 shrink-0 tabular-nums">
+                  {formatRupiah(warungPayPreview)}+
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
                 Layani pembeli di konter warung 3D, ambil belanjaan langsung dari rak.
               </p>
+              {renderRankBadge('warung')}
             </div>
           </button>
 
-          {/* 4. Barista (Unlocks Day 5 or Adit Story or Owner Unlock All) */}
+          {/* 4. Barista */}
           <button
             type="button"
             disabled={!canWork || !baristaUnlocked}
             onClick={startBarista}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-60 p-4 flex items-center gap-4 cursor-pointer"
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-60 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-amber-800 to-amber-950 text-amber-100 flex items-center justify-center shrink-0 shadow-sm">
               {baristaUnlocked ? <Coffee className="w-6 h-6" /> : <Lock className="w-5 h-5" />}
@@ -677,8 +884,8 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-[#111827]">Barista Coffee Shop</h3>
-                <span className="text-[11px] font-extrabold text-amber-800">
-                  {baristaUnlocked ? 'Rp 60rb + Tip' : 'Terkunci 🔒'}
+                <span className="text-[11px] font-extrabold text-amber-800 shrink-0 tabular-nums">
+                  {baristaUnlocked ? `${formatRupiah(baristaPayPreview)}+` : 'Terkunci 🔒'}
                 </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
@@ -686,6 +893,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                   ? 'Racik kopi kekinian di kafe 3D, dengerin curhat pelanggan & dapat kopi gratis!'
                   : 'Terbuka mulai Hari ke-5 atau lewat ajakan kerja bareng Adit.'}
               </p>
+              {baristaUnlocked && renderRankBadge('barista')}
             </div>
           </button>
 
@@ -694,7 +902,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             type="button"
             disabled={!canWork}
             onClick={startKasir}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-center gap-4 cursor-pointer"
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shrink-0 shadow-sm">
               <ShoppingCart className="w-6 h-6" />
@@ -702,11 +910,14 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-[#111827]">Kasir Minimarket</h3>
-                <span className="text-[11px] font-extrabold text-blue-700">Rp 50rb</span>
+                <span className="text-[11px] font-extrabold text-blue-700 shrink-0 tabular-nums">
+                  {formatRupiah(kasirPayPreview)}
+                </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
                 Scan belanjaan pelanggan di meja kasir 3D lalu konfirmasi total struk POS.
               </p>
+              {renderRankBadge('kasir')}
             </div>
           </button>
 
@@ -715,7 +926,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             type="button"
             disabled={!canWork}
             onClick={startKurir}
-            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-center gap-4 cursor-pointer"
+            className="w-full text-left glass-card-3d glass-card-hover disabled:opacity-50 p-4 flex items-start gap-3.5 cursor-pointer"
           >
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-orange-400 to-red-500 text-white flex items-center justify-center shrink-0 shadow-sm">
               <Package className="w-6 h-6" />
@@ -723,11 +934,14 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             <div className="flex-1 min-w-0">
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-extrabold text-[#111827]">Kurir Paket Express</h3>
-                <span className="text-[11px] font-extrabold text-orange-700">Rp 40rb + Tip</span>
+                <span className="text-[11px] font-extrabold text-orange-700 shrink-0 tabular-nums">
+                  {formatRupiah(kurirPayPreview)}+
+                </span>
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
                 Bawa kardus paket di motor 3D keliling komplek, antar cepat ke alamat tujuan.
               </p>
+              {renderRankBadge('kurir')}
             </div>
           </button>
         </div>
@@ -735,7 +949,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
     );
   }
 
-  // --- RENDER NGOJEK 3D ---
+  // --- RENDER NGOJEK 3D (PENUMPANG & ANTAR MAKANAN) ---
   if (mode === 'ngojek') {
     const isRaining = ngojekPhase === 'dropoff' && roadEvent === 'rain';
     const isJammed = ngojekPhase === 'dropoff' && roadEvent === 'jam' && hornCount < 3;
@@ -745,9 +959,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
       (ngojekPhase === 'dropoff' && !isJammed);
 
     return (
-      <div className="p-4 space-y-4 page-enter-3d">
+      <div className="p-4 space-y-3.5 page-enter-3d">
         <div className="flex items-center justify-between">
-          <h2 className="text-base title-3d">Ngojek Online</h2>
+          <h2 className="text-base title-3d">
+            {ngojekOrderKind === 'food' && ngojekPhase !== 'searching'
+              ? 'Antar Makanan & Minuman'
+              : 'Ngojek & Food Online'}
+          </h2>
           <button
             type="button"
             onClick={() => setMode('menu')}
@@ -757,17 +975,54 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
           </button>
         </div>
 
+        {/* Filter Mode Pill while searching or choosing order type */}
+        <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl text-[11px] font-bold">
+          {[
+            { id: 'all' as NgojekFilter, label: '🎲 Acak' },
+            { id: 'ride' as NgojekFilter, label: '🏍️ Penumpang' },
+            { id: 'food' as NgojekFilter, label: '🍔 Makanan' },
+          ].map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => {
+                setNgojekFilter(opt.id);
+                if (ngojekPhase === 'searching' || ngojekPhase === 'missed' || ngojekPhase === 'offer') {
+                  startNgojek(opt.id);
+                }
+              }}
+              className={`py-1.5 rounded-lg transition cursor-pointer ${
+                ngojekFilter === opt.id
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-slate-500'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+
         <NgojekRoad3D
           isMoving={isMoving}
           isRaining={isRaining}
           isJammed={isJammed || ngojekPhase === 'breakdown'}
           showOrderPin={ngojekPhase === 'offer'}
           isSearching={ngojekPhase === 'searching'}
+          orderKind={ngojekOrderKind}
+          isQueueing={ngojekPhase === 'queueing'}
+          queuePos={Math.max(1, queuePos)}
+          restoName={foodPreset.resto}
         />
 
         {ngojekPhase === 'searching' && (
           <div className="glass-card-3d p-4 text-center space-y-2">
-            <p className="text-sm font-bold text-[#111827]">Mencari penumpang</p>
+            <p className="text-sm font-bold text-[#111827]">
+              {ngojekFilter === 'food'
+                ? 'Menunggu orderan resto masuk...'
+                : ngojekFilter === 'ride'
+                  ? 'Mencari penumpang terdekat...'
+                  : 'Mencari orderan penumpang & makanan...'}
+            </p>
             <div className="flex justify-center gap-1.5 py-1">
               <span className="w-2 h-2 rounded-full bg-lime-500 dot-typing" />
               <span className="w-2 h-2 rounded-full bg-lime-500 dot-typing" />
@@ -779,20 +1034,38 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         {ngojekPhase === 'offer' && (
           <div className="glass-card-3d p-4 space-y-3 pop-3d">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-orange-600 uppercase">
-                Orderan Masuk!
+              <span
+                className={`text-xs font-extrabold uppercase ${
+                  ngojekOrderKind === 'food' ? 'text-amber-600' : 'text-orange-600'
+                }`}
+              >
+                {ngojekOrderKind === 'food' ? '🍔 Orderan Antar Makanan!' : '🏍️ Orderan Penumpang!'}
               </span>
               <span className="text-xs font-extrabold bg-orange-100 text-orange-800 px-2.5 py-1 rounded-lg tabular-nums">
                 {offerSecs} detik
               </span>
             </div>
-            <p className="text-sm font-bold text-[#111827]">
-              Jemput di Halte Kos Mawar → Stasiun Kota
-            </p>
+            {ngojekOrderKind === 'food' ? (
+              <div className="bg-orange-50/80 rounded-xl p-3 space-y-1 text-xs">
+                <p className="font-extrabold text-[#111827]">
+                  Resto: {foodPreset.resto}
+                </p>
+                <p className="text-slate-700 font-semibold">
+                  Menu: {foodPreset.items}
+                </p>
+                <p className="text-slate-500">
+                  Antar ke: {foodPreset.dropoff}
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm font-bold text-[#111827]">
+                Jemput di Halte Kos Mawar → Stasiun Kota
+              </p>
+            )}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setMode('menu')}
+                onClick={() => startNgojek()}
                 className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
               >
                 Lewati
@@ -815,7 +1088,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             </p>
             <button
               type="button"
-              onClick={startNgojek}
+              onClick={() => startNgojek()}
               className="w-full h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
             >
               Cari Orderan Lagi
@@ -826,8 +1099,72 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         {ngojekPhase === 'pickup' && (
           <div className="glass-card-3d p-4 text-center">
             <p className="text-sm font-bold text-[#111827]">
-              Lagi meluncur ke titik jemput penumpang...
+              {ngojekOrderKind === 'food'
+                ? `Meluncur menuju ${foodPreset.resto}...`
+                : 'Lagi meluncur ke titik jemput penumpang...'}
             </p>
+          </div>
+        )}
+
+        {ngojekPhase === 'queueing' && (
+          <div className="glass-card-3d p-4 space-y-3 pop-3d">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-extrabold text-amber-700 uppercase">
+                  Antrean Restoran
+                </p>
+                <h3 className="text-sm font-extrabold text-[#111827]">
+                  {foodPreset.resto}
+                </h3>
+              </div>
+              <span className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 text-xs font-extrabold tabular-nums">
+                Antrean #{Math.max(1, queuePos)}
+              </span>
+            </div>
+
+            <div className="bg-amber-50/90 rounded-xl p-3 space-y-1 text-xs">
+              <p className="font-bold text-[#111827]">
+                Pesanan: {foodPreset.items}
+              </p>
+              <p className="text-slate-600">
+                {QUEUE_STATUS_TEXT[Math.max(1, queuePos)] || 'Pesanan siap diambil!'}
+              </p>
+            </div>
+
+            <div className="w-full h-2.5 rounded-full bg-slate-200 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-amber-400 to-orange-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, ((4 - queuePos) / 4) * 100 + 15)}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={queueChatSent}
+                onClick={() => setQueueChatSent(true)}
+                className={`h-11 px-2 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
+                  queueChatSent ? 'bg-emerald-100 text-emerald-800 rounded-xl' : 'btn-3d-blue'
+                }`}
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{queueChatSent ? 'Pembeli Sabar (+Tip)' : 'Kabari Masih Antre'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={queueReceiptChecked}
+                onClick={() => {
+                  setQueueReceiptChecked(true);
+                  setQueuePos((q) => Math.max(0, q - 1));
+                }}
+                className={`h-11 px-2 text-[11px] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer ${
+                  queueReceiptChecked ? 'bg-emerald-100 text-emerald-800 rounded-xl' : 'btn-3d-yellow'
+                }`}
+              >
+                <Receipt className="w-3.5 h-3.5 shrink-0" />
+                <span>{queueReceiptChecked ? 'Struk Dicek ✓' : 'Cek Struk Cepat'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -838,7 +1175,9 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               <p className="text-sm font-extrabold">Waduh! Motor Mogok di Tengah Jalan</p>
             </div>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Mesin tiba-tiba mati pas bawa penumpang. Penumpang udah ngeliatin jam tangannya.
+              {ngojekOrderKind === 'food'
+                ? 'Mesin tiba-tiba mati pas bawa pesanan makanan! Takut makanannya keburu dingin.'
+                : 'Mesin tiba-tiba mati pas bawa penumpang. Penumpang udah ngeliatin jam tangannya.'}
             </p>
             <div className="space-y-2.5">
               <button
@@ -861,7 +1200,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                   onAdvanceWorkTime(
                     30,
                     'Dibantu Temen Pas Motor Mogok',
-                    'Motor sempat mogok saat ngojek, untung dibantu temen kos dorong sampai bengkel.'
+                    'Motor sempat mogok saat narik, untung dibantu temen kos dorong sampai bengkel.'
                   );
                   setRideProgress((p) => Math.max(p, 62));
                   setNgojekPhase('dropoff');
@@ -887,11 +1226,13 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
         {ngojekPhase === 'dropoff' && (
           <div className="glass-card-3d p-4 space-y-3">
             <div className="bg-slate-50 rounded-xl p-3 text-xs text-[#374151]">
-              <span className="font-bold text-[#111827] block mb-0.5">Penumpang:</span>
+              <span className="font-bold text-[#111827] block mb-0.5">
+                {ngojekOrderKind === 'food' ? `Pembeli (${foodPreset.dropoff}):` : 'Penumpang:'}
+              </span>
               "{passengerQuote}"
             </div>
 
-            {roadEvent === 'chatty' && (
+            {roadEvent === 'chatty' && ngojekOrderKind === 'ride' && (
               <div className="bg-pink-50 rounded-xl p-3 text-xs text-pink-900 bubble-in">
                 "{CHATTY_LINES[Math.floor(rideProgress / 35) % CHATTY_LINES.length]}"
               </div>
@@ -917,7 +1258,11 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             ) : (
               <div className="space-y-1.5">
                 <div className="flex justify-between text-xs font-semibold text-slate-600">
-                  <span>Mengantar ke tujuan...</span>
+                  <span>
+                    {ngojekOrderKind === 'food'
+                      ? `Mengantar makanan ke ${foodPreset.dropoff}...`
+                      : 'Mengantar ke tujuan...'}
+                  </span>
                   <span className="tabular-nums">{rideProgress}%</span>
                 </div>
                 <div className="w-full h-2.5 rounded-full bg-slate-200 overflow-hidden">
@@ -938,14 +1283,16 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 <Star key={i} className="w-5 h-5 fill-amber-400" />
               ))}
             </div>
-            <h3 className="text-base font-extrabold text-[#111827]">Penumpang Sampai!</h3>
+            <h3 className="text-base font-extrabold text-[#111827]">
+              {ngojekOrderKind === 'food' ? 'Makanan Diterima Pembeli!' : 'Penumpang Sampai!'}
+            </h3>
             <div className="bg-lime-50 rounded-xl p-3 text-xs space-y-1">
               <p className="font-bold text-[#111827]">
                 Ongkos masuk: {formatRupiah(ngojekReward.fare)}
               </p>
               {ngojekReward.tip > 0 && (
                 <p className="font-bold text-pink-600">
-                  + Tip Penumpang: {formatRupiah(ngojekReward.tip)}
+                  + Tip Pelanggan: {formatRupiah(ngojekReward.tip)}
                 </p>
               )}
             </div>
@@ -959,7 +1306,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               </button>
               <button
                 type="button"
-                onClick={startNgojek}
+                onClick={() => startNgojek()}
                 className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
               >
                 Tarik Lagi
@@ -971,7 +1318,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
     );
   }
 
-  // --- RENDER FREELANCE 3D ---
+  // --- RENDER FREELANCE 3D (DESAIN & EDIT ONLY) ---
   if (mode === 'freelance') {
     const palette = DESIGN_PALETTES[designSetIdx];
     const deskPhase = flPhase === 'angry' ? 'work' : flPhase;
@@ -979,7 +1326,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
     return (
       <div className="p-4 space-y-4 page-enter-3d">
         <div className="flex items-center justify-between">
-          <h2 className="text-base title-3d">Meja Kerja Freelance</h2>
+          <h2 className="text-base title-3d">Studio Freelance 3D</h2>
           <button
             type="button"
             onClick={() => setMode('menu')}
@@ -988,6 +1335,30 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             Keluar
           </button>
         </div>
+
+        {/* Allow picking Desain vs Edit directly */}
+        {(flPhase === 'typing' || flPhase === 'offer') && (
+          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl text-xs font-bold">
+            <button
+              type="button"
+              onClick={() => startFreelance('desain')}
+              className={`py-1.5 rounded-lg cursor-pointer transition ${
+                flType === 'desain' ? 'bg-white text-[#111827] shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              🎨 Project Desain
+            </button>
+            <button
+              type="button"
+              onClick={() => startFreelance('edit')}
+              className={`py-1.5 rounded-lg cursor-pointer transition ${
+                flType === 'edit' ? 'bg-white text-[#111827] shadow-xs' : 'text-slate-500'
+              }`}
+            >
+              ✂️ Project Edit
+            </button>
+          </div>
+        )}
 
         {flPhase === 'angry' ? (
           <div className="glass-card-3d p-4 space-y-3 pop-3d border-rose-200">
@@ -1004,6 +1375,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 onClick={() => {
                   const discounted = Math.round(flPay * 0.8);
                   onJobComplete({
+                    jobKey: 'freelance',
                     title: 'Freelance (Revisi Gratis)',
                     money: discounted,
                     energyCost: 16,
@@ -1018,7 +1390,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 }}
                 className="w-full h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
               >
-                Minta Maaf & Revisi Gratis ({formatRupiah(Math.round(flPay * 0.8))})
+                Minta Maaf &amp; Revisi Gratis ({formatRupiah(Math.round(flPay * 0.8))})
               </button>
               <button
                 type="button"
@@ -1026,6 +1398,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                   const full = Math.random() < 0.55;
                   const finalPay = full ? flPay : Math.round(flPay * 0.5);
                   onJobComplete({
+                    jobKey: 'freelance',
                     title: full ? 'Freelance (Negosiasi Sukses)' : 'Freelance (Potongan Klien)',
                     money: finalPay,
                     energyCost: 14,
@@ -1049,7 +1422,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 }}
                 className="w-full h-11 btn-3d-red text-xs font-bold cursor-pointer"
               >
-                Blokir Klien (Gak Dibayar & Hilang 1 Klien)
+                Blokir Klien (Gak Dibayar &amp; Hilang 1 Klien)
               </button>
             </div>
           </div>
@@ -1060,6 +1433,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             flPay={flPay}
             flNegoUsed={flNegoUsed}
             flClientNote={flClientNote}
+            designStep={designStep}
             palette={palette}
             selectedColors={selectedColors}
             onToggleColor={(hex) => {
@@ -1068,28 +1442,80 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
                 ? selectedColors.filter((c) => c !== hex)
                 : [...selectedColors, hex].slice(0, 3);
               setSelectedColors(next);
-              if (next.length === 3 && palette.target.every((t) => next.includes(t))) {
-                finishFreelance();
+              if (next.length === 3) {
+                if (palette.target.every((t) => next.includes(t))) {
+                  setFlHint(null);
+                  setDesignStep(2);
+                } else {
+                  setFlHint('Kombinasi warna belum cocok sama contoh di kanan atas!');
+                }
+              } else {
+                setFlHint(null);
               }
             }}
-            ketikTarget={ketikTarget}
-            ketikInput={ketikInput}
-            ketikTimer={ketikTimer}
-            onChangeKetik={(val) => {
-              setKetikInput(val);
-              if (val.trim().toLowerCase() === ketikTarget) {
-                finishFreelance();
+            designTargetLayout={designTargetLayout}
+            selectedLayout={selectedLayout}
+            onSelectLayout={(layout) => {
+              setSelectedLayout(layout);
+              if (layout === designTargetLayout) {
+                setFlHint(null);
+                setDesignStep(3);
+              } else {
+                setFlHint(`Brief klien minta layout "${designTargetLayout}", coba pilih yang itu!`);
               }
             }}
-            onSubmitKetikLate={finishFreelance}
+            designTargetStickers={designTargetStickers}
+            selectedStickers={selectedStickers}
+            onToggleSticker={(st) => {
+              const active = selectedStickers.includes(st);
+              const next = active
+                ? selectedStickers.filter((s) => s !== st)
+                : [...selectedStickers, st].slice(0, 2);
+              setSelectedStickers(next);
+              if (next.length === 2) {
+                if (designTargetStickers.every((t) => next.includes(t))) {
+                  setFlHint(null);
+                  finishFreelance();
+                } else {
+                  setFlHint(`Stiker belum cocok! Klien minta: ${designTargetStickers.join(' + ')}`);
+                }
+              } else {
+                setFlHint(null);
+              }
+            }}
+            editStep={editStep}
+            editTargetGrade={editTargetGrade}
+            selectedGrade={selectedGrade}
+            onSelectGrade={(grade) => {
+              setSelectedGrade(grade);
+              if (grade === editTargetGrade) {
+                setFlHint(null);
+                setEditStep(2);
+              } else {
+                setFlHint(`Tone belum pas! Klien minta "${editTargetGrade}".`);
+              }
+            }}
             spottedDiffs={spottedDiffs}
             onSpotDiff={(idx) => {
               const next = spottedDiffs.includes(idx)
                 ? spottedDiffs
                 : [...spottedDiffs, idx];
               setSpottedDiffs(next);
-              if (next.length === 3) finishFreelance();
+              if (next.length === 3) {
+                setFlHint(null);
+                setEditStep(3);
+              }
             }}
+            editTargetExport={editTargetExport}
+            onSelectExport={(exp) => {
+              if (exp === editTargetExport) {
+                setFlHint(null);
+                finishFreelance();
+              } else {
+                setFlHint(`Format salah! Brief minta render "${editTargetExport}".`);
+              }
+            }}
+            workHint={flHint}
             onAcceptOffer={() => setFlPhase('work')}
             onNegoOffer={() => {
               setFlNegoUsed(true);
@@ -1102,7 +1528,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               }
             }}
             onRejectOffer={() => setFlPhase('rejected')}
-            onRetrySearch={startFreelance}
+            onRetrySearch={() => startFreelance()}
             onExit={() => setMode('menu')}
           />
         )}
@@ -1146,7 +1572,10 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             </div>
 
             <p className="text-xs text-slate-600">
-              Racik berurutan: <strong className="text-[#111827]">Biji Kopi → Susu Segar → Es Batu → Shaker</strong>
+              Racik berurutan:{' '}
+              <strong className="text-[#111827]">
+                Biji Kopi → Susu Segar → Es Batu → Shaker
+              </strong>
             </p>
 
             {baristaHint && (
@@ -1212,7 +1641,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
             <div className="text-3xl">☕💸</div>
             <h3 className="text-base font-extrabold text-[#111827]">Shift Barista Selesai!</h3>
             <p className="text-base font-extrabold text-emerald-700 tabular-nums">
-              +{formatRupiah(60000 + baristaBonusTip)}
+              +{formatRupiah(baristaBonusTip)}
             </p>
             {baristaGotFreeCoffee && (
               <p className="text-xs font-bold text-amber-800 bg-amber-50 rounded-xl py-2 px-3">
@@ -1320,7 +1749,7 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               Shift Kasir Minimarket Selesai!
             </h3>
             <p className="text-base font-extrabold text-emerald-700 tabular-nums">
-              +{formatRupiah(50000)}
+              +{formatRupiah(kasirEarned)}
             </p>
             <button
               type="button"
@@ -1432,7 +1861,10 @@ export const KerjaTab: React.FC<KerjaTabProps> = ({
               Semua Paket Terkirim!
             </h3>
             <p className="text-base font-extrabold text-emerald-700 tabular-nums">
-              +{formatRupiah(40000 + kurirBonusTip)}
+              +{formatRupiah(kurirTotalEarned)}
+            </p>
+            <p className="text-[11px] text-slate-500">
+              Termasuk bonus tip pelanggan +{formatRupiah(kurirBonusTip)}
             </p>
             <button
               type="button"

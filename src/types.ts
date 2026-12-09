@@ -134,11 +134,18 @@ export interface FeedPost {
   comments: FeedComment[];
 }
 
+export type JobKey = 'ngojek' | 'freelance' | 'warung' | 'barista' | 'kasir' | 'kurir';
+
+export interface JobRankEntry {
+  shifts: number;
+  rank: number; // 1..5
+}
+
 export interface HousingLevel {
   level: number;
   title: string;
   placeName: string;
-  weeklyRent: number;
+  monthlyRent: number;
   upgradeCost: number;
   minDay: number;
   minWeek: number;
@@ -248,6 +255,7 @@ export interface StoryChoice {
   id: string; // 'A' | 'B' | 'C'
   text: string;
   outcomeReply: string;
+  moneyDelta?: number;
   reputationDelta?: number;
   closenessSebelahDelta?: number;
   closenessWarungDelta?: number;
@@ -276,12 +284,14 @@ export interface StoryChapter {
 export type KosanChallengeKind =
   | 'bayar_kos'
   | 'ngojek_3'
-  | 'chat_tetangga_3'
+  | 'ojol_food_2'
   | 'hemat_3hari'
   | 'dekor_2'
   | 'warung_2'
   | 'jam2_2hari'
   | 'freelance_2'
+  | 'naik_pangkat_1'
+  | 'barista_kasir_2'
   | 'elus_kucing_3'
   | 'kulkas_2';
 
@@ -352,8 +362,8 @@ export interface GameState {
   catPetCountToday: number;
   lastCatPetDay: number;
   catAwayUntilDay: number;
-  rentPaidWeek: number;
-  currentWeeklyRent: number;
+  rentPaidMonth: number;
+  currentMonthlyRent: number;
   doorLockedUntilMinute: number; // if unpaid rent locks room for 1h
 
   // Stories, Rotating Cast Random Events, Secret Admirer & Kosan Popup Challenges
@@ -371,7 +381,9 @@ export interface GameState {
   kosanChallenge: KosanChallengeState;
   completedChallengeHistory: CompletedChallengeEntry[];
 
-  // Challenges, Consequences & Plot Twists
+  // Career, Challenges, Consequences & Plot Twists
+  jobProgress: Record<JobKey, JobRankEntry>;
+  tutorialDone: boolean;
   activeChallenge: ActiveChallenge | null;
   completedChallengeIds: string[];
   triggeredPlotTwists: number[]; // [1, 2, 3, 4, 5]
@@ -404,7 +416,7 @@ export interface GameState {
   feedPosts: FeedPost[];
   lastFeedDay: number;
 
-  // Milestones / Endings
+  // Milestones / Endless Tracking
   triggeredUjianWeeks: number[];
   endingReached: 'none' | 'bertahan_jomblo' | 'bertahan_pacaran' | 'pulang_kampung';
   soundEnabled: boolean;

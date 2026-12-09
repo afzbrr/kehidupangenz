@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Briefcase,
   Home,
@@ -47,12 +47,13 @@ import {
   getChallengeDef,
   getCriticalAlert,
   getHousing,
+  getJobRankInfo,
+  getMonthNumber,
   getNextEligibleStory,
   getNextSecretAdmirerChapter,
   getTimePeriod,
   getWeekNumber,
   isFreeBuyActive,
-  isOwnerUnlimitedActive,
   isTrueOwner,
   loadGame,
   loadPlayerIdentity,
@@ -62,6 +63,7 @@ import {
   saveGame,
   savePlayerIdentity,
   scheduleNextAditStoryTimestamp,
+  tryVerifyAndActivateOwner,
 } from './engine';
 import type {
   AditRandomChoice,
@@ -71,6 +73,7 @@ import type {
   GameState,
   Gender,
   HpAppId,
+  JobKey,
   LockNotif,
   SecretAdmirerChapter,
   SecretAdmirerChoice,
@@ -95,10 +98,14 @@ export default function App() {
   const [activeHpApp, setActiveHpApp] = useState<HpAppId>('home');
   const [toast, setToast] = useState<string | null>(null);
   const [showHelp, setShowHelp] = useState(false);
+  const [tutorialStep, setTutorialStep] = useState(0);
   const [showSettings, setShowSettings] = useState(false);
   const [confirmResetStep, setConfirmResetStep] = useState(false);
   const [showOwnerMenu, setShowOwnerMenu] = useState(false);
   const [confirmReleaseOwner, setConfirmReleaseOwner] = useState(false);
+  const [showOwnerVerify, setShowOwnerVerify] = useState(false);
+  const [ownerVerifyCode, setOwnerVerifyCode] = useState('');
+  const [ownerVerifyError, setOwnerVerifyError] = useState<string | null>(null);
   const [movingPhase, setMovingPhase] = useState<'none' | 'packing' | 'confetti'>('none');
   const [movingTargetTitle, setMovingTargetTitle] = useState('');
   const [activeStory, setActiveStory] = useState<StoryChapter | null>(null);
@@ -107,6 +114,13 @@ export default function App() {
   const [aditErrorMsg, setAditErrorMsg] = useState<string | null>(null);
   const [showChallengeOffer, setShowChallengeOffer] = useState(false);
   const [showChallengeComplete, setShowChallengeComplete] = useState(false);
+  const [queuedNeighborStories, setQueuedNeighborStories] = useState<AditRandomStory[]>([]);
+  const [initialStoryArmed, setInitialStoryArmed] = useState(false);
+  const [challengeOfferArmed, setChallengeOfferArmed] = useState(false);
+  const lastPopupClosedAtRef = useRef<number>(Date.now());
+  const lastSavedAtRef = useRef<number>(0);
+  const prevStoryNotifRef = useRef<number>(0);
+  const prevChallengeNotifRef = useRef<number>(0);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -114,26 +128,40 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2800);
+    const t = setTimeout(() => setToast(null), 3000);
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Silent auto-save on every state update
+  // Auto-open interactive tutorial once for first-time players after entering Kosan
   useEffect(() => {
-    if (state) {
-      saveGame(state);
+    if (state && state.started && welcomePassed && !state.locked && !state.tutorialDone) {
+      setTutorialStep(0);
+      setShowHelp(true);
     }
+  }, [state?.started, welcomePassed, state?.locked, state?.tutorialDone]);
+
+  // Smooth auto-save (throttled every 2.5s for 1s clock ticks, immediate on key state changes)
+  useEffect(() => {
+    if (!state) return;
+    const now = Date.now();
+    if (now - lastSavedAtRef.current >= 2500) {
+      saveGame(state);
+      lastSavedAtRef.current = now;
+      return;
+    }
+    const t = setTimeout(() => {
+      saveGame(state);
+      lastSavedAtRef.current = Date.now();
+    }, 1200);
+    return () => clearTimeout(t);
   }, [state]);
 
-  // Single lightweight 5-second game clock + owner balance guard (no redundant 1s timers)
+  // Responsive 1-second game clock (1 in-game hour per real minute) + owner balance guard
   useEffect(() => {
     if (!state || !state.started) return;
     const timer = setInterval(() => {
       setState((prev) => {
         if (!prev) return prev;
-        if (prev.endingReached !== 'none') {
-          return enforceOwnerMoney(prev);
-        }
         const next = advanceMinutes(prev, 1);
         const now = Date.now();
         if (now - (next.lastCriticalAlertAt || 0) > 60000) {
@@ -146,111 +174,144 @@ export default function App() {
         }
         return enforceOwnerMoney(next);
       });
-    }, 5000);
+    }, 1000);
     return () => clearInterval(timer);
   }, [state?.started]);
 
-  // Auto-trigger Putri Kos Story, Secret Admirer, Challenge Popups & Rotating Neighbor Stories ONLY on Tab Kosan
+  // Arm Cerita & Tantangan notification badges smoothly after entering game (NO auto-popups!)
   useEffect(() => {
-    if (
-      !state ||
-      !state.started ||
-      state.locked ||
-      state.endingReached !== 'none' ||
-      activeTab !== 'kosan' ||
-      showHelp ||
-      showSettings ||
-      showOwnerMenu ||
-      movingPhase !== 'none' ||
-      activeStory ||
-      activeSecretAdmirer ||
-      activeAditStory ||
-      showChallengeOffer ||
-      showChallengeComplete
-    ) {
+    if (!state || !state.started || !welcomePassed || state.locked) {
+      setInitialStoryArmed(false);
       return;
     }
+    if (initialStoryArmed) return;
+    const t = setTimeout(() => {
+      setInitialStoryArmed(true);
+    }, 4500);
+    return () => clearTimeout(t);
+  }, [state?.started, welcomePassed, state?.locked, initialStoryArmed]);
 
-    const weekNow = getWeekNumber(state.day);
-    const hasUjianModal =
-      Boolean(UJIAN_SCENARIOS[weekNow]) &&
-      !state.triggeredUjianWeeks.includes(weekNow);
-    if (hasUjianModal) return;
-
-    // Priority 1: Challenge Complete Popup ("TANTANGAN SELESAI!")
-    if (state.kosanChallenge?.completedReadyToClaim) {
-      const t = setTimeout(() => {
-        setShowChallengeComplete(true);
-        sfx.success(state.soundEnabled);
-        if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-          navigator.vibrate([60, 40, 90]);
-        }
-      }, 300);
-      return () => clearTimeout(t);
+  useEffect(() => {
+    if (!state || !state.started || !welcomePassed || state.locked) {
+      setChallengeOfferArmed(false);
+      return;
     }
-
-    // Priority 2: Next Putri Kos Story Chapter Popup
-    const nextStory = getNextEligibleStory(state);
-    if (nextStory) {
-      const t = setTimeout(() => {
-        sfx.message(state.soundEnabled);
-        setActiveStory(nextStory);
-      }, 1500);
-      return () => clearTimeout(t);
+    const kc = state.kosanChallenge;
+    if (!kc || kc.accepted || kc.completedReadyToClaim) {
+      return;
     }
-
-    // Priority 3: 5-Stage Secret Admirer ("Pengagum Rahasia" - Opposite Gender)
-    const nextAdmirer = getNextSecretAdmirerChapter(state);
-    if (nextAdmirer) {
-      const t = setTimeout(() => {
-        sfx.heart(state.soundEnabled);
-        setActiveSecretAdmirer(nextAdmirer);
-      }, 1600);
-      return () => clearTimeout(t);
-    }
-
-    // Priority 4: New Challenge Offer Popup
     const totalMinNow = state.day * 1440 + state.minuteOfDay;
-    if (
-      state.kosanChallenge &&
-      !state.kosanChallenge.accepted &&
-      totalMinNow >= (state.kosanChallenge.snoozedUntilTotalMin || 0)
-    ) {
-      const t = setTimeout(() => {
-        sfx.click(state.soundEnabled);
-        setShowChallengeOffer(true);
-      }, 1800);
-      return () => clearTimeout(t);
+    if (totalMinNow < (kc.snoozedUntilTotalMin || 0)) {
+      if (challengeOfferArmed) setChallengeOfferArmed(false);
+      return;
     }
-
-    // Priority 5: Rotating 6-Cast Neighbor Random Story (1-2 mins while on Tab Kosan)
-    const checkCastEvent = () => {
-      if (Date.now() >= (state.nextAditStoryAt || 0)) {
-        const picked = pickRandomAditStory(state);
-        if (picked) {
-          sfx.message(state.soundEnabled);
-          setAditErrorMsg(null);
-          setActiveAditStory(picked);
-        }
-      }
-    };
-
-    const delayMs = Math.max(1200, (state.nextAditStoryAt || 0) - Date.now());
-    const castTimer = setTimeout(checkCastEvent, Math.min(delayMs, 125000));
-    return () => clearTimeout(castTimer);
+    if (challengeOfferArmed) return;
+    const t = setTimeout(() => {
+      setChallengeOfferArmed(true);
+    }, 6500);
+    return () => clearTimeout(t);
   }, [
-    state,
-    activeTab,
-    showHelp,
-    showSettings,
-    showOwnerMenu,
-    movingPhase,
-    activeStory,
-    activeSecretAdmirer,
-    activeAditStory,
-    showChallengeOffer,
-    showChallengeComplete,
+    state?.started,
+    welcomePassed,
+    state?.locked,
+    state?.day,
+    state?.minuteOfDay,
+    state?.kosanChallenge?.accepted,
+    state?.kosanChallenge?.completedReadyToClaim,
+    state?.kosanChallenge?.snoozedUntilTotalMin,
+    challengeOfferArmed,
   ]);
+
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const queuedStoriesRef = useRef(queuedNeighborStories);
+  queuedStoriesRef.current = queuedNeighborStories;
+
+  // Queue rotating 6-cast neighbor stories in background without interrupting gameplay
+  useEffect(() => {
+    if (!state || !state.started || !welcomePassed || state.locked) return;
+    const interval = setInterval(() => {
+      const curState = stateRef.current;
+      const curQueue = queuedStoriesRef.current;
+      if (!curState || !curState.started || curState.locked) return;
+      if (curQueue.length >= 5) return;
+      if (Date.now() < (curState.nextAditStoryAt || 0)) return;
+
+      const picked = pickRandomAditStory(
+        curState,
+        curQueue.map((item) => item.id)
+      );
+      if (!picked) return;
+
+      setQueuedNeighborStories((q) =>
+        q.length >= 5 || q.some((x) => x.id === picked.id) ? q : [...q, picked]
+      );
+      setState((prev) =>
+        prev
+          ? {
+              ...prev,
+              lastAditStoryId: picked.id,
+              lastRandomCharacterId: picked.characterId,
+              nextAditStoryAt: scheduleNextAditStoryTimestamp(),
+            }
+          : prev
+      );
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [state?.started, welcomePassed, state?.locked]);
+
+  // Precompute Cerita & Tantangan notification badge counts before early returns (hooks stay unconditional)
+  const eligibleMainStory =
+    state && state.started && welcomePassed && !state.locked && initialStoryArmed
+      ? getNextEligibleStory(state)
+      : null;
+  const eligibleAdmirer =
+    state && state.started && welcomePassed && !state.locked && initialStoryArmed
+      ? getNextSecretAdmirerChapter(state)
+      : null;
+  const storyNotifCount =
+    state && state.started && welcomePassed && !state.locked
+      ? (eligibleMainStory ? 1 : 0) +
+        (eligibleAdmirer ? 1 : 0) +
+        queuedNeighborStories.length
+      : 0;
+
+  const kcState = state?.kosanChallenge;
+  const totalMinForNotif = state ? state.day * 1440 + state.minuteOfDay : 0;
+  const canOfferChallenge = Boolean(
+    state &&
+      state.started &&
+      welcomePassed &&
+      !state.locked &&
+      kcState &&
+      !kcState.accepted &&
+      !kcState.completedReadyToClaim &&
+      challengeOfferArmed &&
+      totalMinForNotif >= (kcState.snoozedUntilTotalMin || 0)
+  );
+  const challengeReadyToClaim = Boolean(
+    state && state.started && welcomePassed && !state.locked && kcState?.completedReadyToClaim
+  );
+  const challengeNotifCount = challengeReadyToClaim ? 1 : canOfferChallenge ? 1 : 0;
+
+  // Play gentle notification chime when Cerita / Tantangan badge counts increase
+  useEffect(() => {
+    if (state && storyNotifCount > prevStoryNotifRef.current) {
+      sfx.message(state.soundEnabled);
+    }
+    prevStoryNotifRef.current = storyNotifCount;
+  }, [storyNotifCount, state]);
+
+  useEffect(() => {
+    if (state && challengeNotifCount > prevChallengeNotifRef.current) {
+      if (challengeReadyToClaim) {
+        sfx.success(state.soundEnabled);
+      } else {
+        sfx.click(state.soundEnabled);
+      }
+    }
+    prevChallengeNotifRef.current = challengeNotifCount;
+  }, [challengeNotifCount, challengeReadyToClaim, state]);
 
   const handleStartGame = (
     name: string,
@@ -259,6 +320,12 @@ export default function App() {
     fxSlot: string | null = null
   ) => {
     const fresh = createInitialState(name, gender, fxFlag, fxSlot);
+    lastPopupClosedAtRef.current = Date.now();
+    prevStoryNotifRef.current = 0;
+    prevChallengeNotifRef.current = 0;
+    setQueuedNeighborStories([]);
+    setInitialStoryArmed(false);
+    setChallengeOfferArmed(false);
     setState(fresh);
     setWelcomePassed(true);
     setActiveTab('kosan');
@@ -278,11 +345,17 @@ export default function App() {
         state={state}
         onContinue={() => {
           sfx.click(state.soundEnabled);
-          setState((prev) => (prev ? { ...prev, locked: false } : prev));
+          lastPopupClosedAtRef.current = Date.now();
+          setState((prev) => (prev ? enforceOwnerMoney({ ...prev, locked: false }) : prev));
           setWelcomePassed(true);
         }}
         onSwitchAccount={() => {
           clearSave();
+          prevStoryNotifRef.current = 0;
+          prevChallengeNotifRef.current = 0;
+          setQueuedNeighborStories([]);
+          setInitialStoryArmed(false);
+          setChallengeOfferArmed(false);
           setState(null);
           setWelcomePassed(false);
         }}
@@ -576,25 +649,27 @@ export default function App() {
 
   const handlePayKosQuick = () => {
     const freeBuy = isFreeBuyActive(state);
-    if (!freeBuy && state.money < 500000) {
+    const rentAmount = state.currentMonthlyRent || 500000;
+    if (!freeBuy && state.money < rentAmount) {
       sfx.alert(state.soundEnabled);
-      showToast('Saldo belum cukup Rp 500.000! Kerja dulu yuk.');
+      showToast(`Saldo belum cukup ${formatRupiah(rentAmount)}! Kerja dulu yuk.`);
       return;
     }
     sfx.money(state.soundEnabled);
     setState((prev) => {
       if (!prev) return prev;
       const free = isFreeBuyActive(prev);
+      const dueCost = prev.currentMonthlyRent || 500000;
       let next = { ...prev };
       if (!free) {
-        next.money -= 500000;
+        next.money -= dueCost;
       }
-      next.rentPaidWeek = Math.max(next.rentPaidWeek, 1);
+      next.rentPaidMonth = Math.max(next.rentPaidMonth, getMonthNumber(next.day));
       next.reputationScore = clamp(next.reputationScore + 10, 0, 100);
       next.bankHistory = addBankTx(
         next.bankHistory,
-        free ? 'Bayar Uang Kos Minggu Ini (GRATIS)' : 'Bayar Uang Kos Minggu Ini',
-        free ? 0 : -500000,
+        free ? 'Bayar Uang Kos Bulan Ini (GRATIS)' : 'Bayar Uang Kos Bulan Ini',
+        free ? 0 : -dueCost,
         next.minuteOfDay,
         next.day
       );
@@ -607,10 +682,10 @@ export default function App() {
         delete pending.ibu_kos;
         next.pendingChoices = pending;
       }
-      next = advanceChallengeProgress(next, 'bayar_kos', 500000, true);
+      next = advanceChallengeProgress(next, 'bayar_kos', dueCost, true);
       return enforceOwnerMoney(next);
     });
-    showToast(freeBuy ? 'Sewa kos dilunasi GRATIS! 👑' : 'Uang kos minggu ini lunas!');
+    showToast(freeBuy ? 'Sewa kos dilunasi GRATIS! 👑' : 'Uang kos bulan ini lunas!');
   };
 
   const handleStoryChoice = (choice: StoryChoice) => {
@@ -620,6 +695,7 @@ export default function App() {
     if (choice.toast) {
       showToast(choice.toast);
     }
+    lastPopupClosedAtRef.current = Date.now();
     setActiveStory(null);
   };
 
@@ -633,11 +709,13 @@ export default function App() {
     }
     sfx.success(state.soundEnabled);
     setAditErrorMsg(null);
+    lastPopupClosedAtRef.current = Date.now();
     setState(res.state);
     return true;
   };
 
   const handleAutoDismissAdit = () => {
+    lastPopupClosedAtRef.current = Date.now();
     setActiveAditStory(null);
     setAditErrorMsg(null);
     setState((prev) =>
@@ -654,6 +732,7 @@ export default function App() {
     setState((prev) =>
       prev ? applySecretAdmirerChoice(prev, activeSecretAdmirer, choice) : prev
     );
+    lastPopupClosedAtRef.current = Date.now();
     setActiveSecretAdmirer(null);
     if (stageCompleted >= 5) {
       showToast(`Identitas terbuka! Pengagum rahasiamu adalah ${admirerName}!`);
@@ -672,23 +751,29 @@ export default function App() {
           }
         : prev
     );
+    lastPopupClosedAtRef.current = Date.now();
+    setChallengeOfferArmed(false);
     setShowChallengeOffer(false);
     showToast('Tantangan diterima! Cek targetmu di atas kamar.');
   };
 
   const handleSnoozeChallenge = () => {
     sfx.click(state.soundEnabled);
-    setState((prev) => {
-      if (!prev) return prev;
-      const totalMin = prev.day * 1440 + prev.minuteOfDay + 60;
-      return {
-        ...prev,
-        kosanChallenge: {
-          ...prev.kosanChallenge,
-          snoozedUntilTotalMin: totalMin,
-        },
-      };
-    });
+    if (!state.kosanChallenge?.accepted) {
+      setState((prev) => {
+        if (!prev) return prev;
+        const totalMin = prev.day * 1440 + prev.minuteOfDay + 45;
+        return {
+          ...prev,
+          kosanChallenge: {
+            ...prev.kosanChallenge,
+            snoozedUntilTotalMin: totalMin,
+          },
+        };
+      });
+      setChallengeOfferArmed(false);
+    }
+    lastPopupClosedAtRef.current = Date.now();
     setShowChallengeOffer(false);
   };
 
@@ -696,12 +781,59 @@ export default function App() {
     const def = getChallengeDef(state.kosanChallenge.currentId);
     sfx.money(state.soundEnabled);
     setState((prev) => (prev ? claimChallengeReward(prev) : prev));
+    lastPopupClosedAtRef.current = Date.now();
+    setChallengeOfferArmed(false);
     setShowChallengeComplete(false);
     showToast(`+${formatRupiah(def.rewardMoney)} Hadiah Tantangan masuk M-Banking!`);
   };
 
-  // --- KERJA HANDLERS ---
+  const handleOpenTutorialFromKosan = () => {
+    sfx.click(state.soundEnabled);
+    setTutorialStep(0);
+    setShowHelp(true);
+  };
+
+  const handleOpenCeritaFromKosan = () => {
+    if (eligibleMainStory) {
+      sfx.message(state.soundEnabled);
+      setActiveStory(eligibleMainStory);
+      return;
+    }
+    if (eligibleAdmirer) {
+      sfx.heart(state.soundEnabled);
+      setActiveSecretAdmirer(eligibleAdmirer);
+      return;
+    }
+    if (queuedNeighborStories.length > 0) {
+      const [first, ...rest] = queuedNeighborStories;
+      setQueuedNeighborStories(rest);
+      sfx.message(state.soundEnabled);
+      setAditErrorMsg(null);
+      setActiveAditStory(first);
+      return;
+    }
+    sfx.click(state.soundEnabled);
+    showToast('Belum ada cerita baru, tunggu sebentar ya!');
+  };
+
+  const handleOpenTantanganFromKosan = () => {
+    if (challengeReadyToClaim) {
+      sfx.success(state.soundEnabled);
+      setShowChallengeComplete(true);
+      return;
+    }
+    if (canOfferChallenge || state.kosanChallenge?.accepted) {
+      sfx.click(state.soundEnabled);
+      setShowChallengeOffer(true);
+      return;
+    }
+    sfx.click(state.soundEnabled);
+    showToast('Belum ada tantangan baru, tunggu sebentar ya!');
+  };
+
+  // --- KERJA HANDLERS (WITH PROMOTION / NAIK PANGKAT) ---
   const handleJobComplete = ({
+    jobKey,
     title,
     money,
     energyCost,
@@ -711,7 +843,9 @@ export default function App() {
     overthinkDelta = 0,
     reputationDelta = 0,
     fridgeFoodDelta = 0,
+    isFoodDelivery = false,
   }: {
+    jobKey: JobKey;
     title: string;
     money: number;
     energyCost: number;
@@ -721,8 +855,19 @@ export default function App() {
     overthinkDelta?: number;
     reputationDelta?: number;
     fridgeFoodDelta?: number;
+    isFoodDelivery?: boolean;
   }) => {
-    sfx.money(state.soundEnabled);
+    const currentShifts = state.jobProgress?.[jobKey]?.shifts ?? 0;
+    const prevRank = getJobRankInfo(currentShifts).rank;
+    const newRankInfo = getJobRankInfo(currentShifts + 1);
+    const promoted = newRankInfo.rank > prevRank;
+
+    if (promoted) {
+      sfx.success(state.soundEnabled);
+    } else {
+      sfx.money(state.soundEnabled);
+    }
+
     setState((prev) => {
       if (!prev) return prev;
       let next = advanceMinutes(prev, minutes);
@@ -742,6 +887,27 @@ export default function App() {
       if (reputationDelta) {
         next.reputationScore = clamp(next.reputationScore + reputationDelta, 0, 100);
       }
+
+      // Update job rank progress
+      const entry = next.jobProgress?.[jobKey] ?? { shifts: 0, rank: 1 };
+      const nextShifts = entry.shifts + 1;
+      const updatedRank = getJobRankInfo(nextShifts);
+      next.jobProgress = {
+        ...next.jobProgress,
+        [jobKey]: { shifts: nextShifts, rank: updatedRank.rank },
+      };
+
+      if (updatedRank.rank > entry.rank) {
+        next.mysteryNotes = addDiaryNote(
+          next.mysteryNotes,
+          next.day,
+          `Naik Pangkat! Lv.${updatedRank.rank} (${updatedRank.title})`,
+          `Selamat! Berkat kerja keras di ${title}, gaji kerja ini sekarang naik jadi ${updatedRank.multiplier}x lipat!`,
+          'tantangan'
+        );
+        next = advanceChallengeProgress(next, 'naik_pangkat_1', 1, true);
+      }
+
       next.bankHistory = addBankTx(
         next.bankHistory,
         title,
@@ -749,16 +915,30 @@ export default function App() {
         next.minuteOfDay,
         next.day
       );
-      if (title.includes('Ngojek')) {
+
+      if (jobKey === 'ngojek') {
         next = advanceChallengeProgress(next, 'ngojek_3', 1);
-      } else if (title.includes('Freelance') || title.includes('Agency')) {
+        if (isFoodDelivery) {
+          next = advanceChallengeProgress(next, 'ojol_food_2', 1);
+        }
+      } else if (jobKey === 'freelance') {
         next = advanceChallengeProgress(next, 'freelance_2', 1);
-      } else if (title.includes('Warung')) {
+      } else if (jobKey === 'warung') {
         next = advanceChallengeProgress(next, 'warung_2', 1);
+      } else if (jobKey === 'barista' || jobKey === 'kasir' || jobKey === 'kurir') {
+        next = advanceChallengeProgress(next, 'barista_kasir_2', 1);
       }
+
       return enforceOwnerMoney(next);
     });
-    showToast(`+${formatRupiah(money)} masuk ke M-Banking!`);
+
+    if (promoted) {
+      showToast(
+        `🎉 NAIK PANGKAT! Sekarang Lv.${newRankInfo.rank} ${newRankInfo.title} (Gaji ${newRankInfo.multiplier}x)!`
+      );
+    } else {
+      showToast(`+${formatRupiah(money)} masuk ke M-Banking!`);
+    }
   };
 
   const handlePayExpense = (title: string, amount: number, repDelta = 0): boolean => {
@@ -953,7 +1133,7 @@ export default function App() {
           next.money -= nextLvl.upgradeCost;
         }
         next.housingLevel = nextLvl.level;
-        next.currentWeeklyRent = nextLvl.weeklyRent;
+        next.currentMonthlyRent = nextLvl.monthlyRent;
         next.overthinking = clamp(next.overthinking - 15, 0, 100);
         next.reputationScore = clamp(next.reputationScore + 5, 0, 100);
         next.bankHistory = addBankTx(
@@ -1029,6 +1209,11 @@ export default function App() {
 
   const handleResetAll = () => {
     clearSave();
+    prevStoryNotifRef.current = 0;
+    prevChallengeNotifRef.current = 0;
+    setQueuedNeighborStories([]);
+    setInitialStoryArmed(false);
+    setChallengeOfferArmed(false);
     setState(null);
     setWelcomePassed(false);
     setShowSettings(false);
@@ -1055,7 +1240,10 @@ export default function App() {
               prev ? { ...prev, soundEnabled: !prev.soundEnabled } : prev
             )
           }
-          onOpenHelp={() => setShowHelp(true)}
+          onOpenHelp={() => {
+            setTutorialStep(0);
+            setShowHelp(true);
+          }}
           onOpenSettings={() => {
             setConfirmResetStep(false);
             setShowSettings(true);
@@ -1121,6 +1309,12 @@ export default function App() {
             <div className={movingPhase === 'confetti' ? 'bubble-in pb-4' : 'pb-4'}>
               <KosanTab
                 state={state}
+                storyNotifCount={storyNotifCount}
+                challengeNotifCount={challengeNotifCount}
+                challengeReadyToClaim={challengeReadyToClaim}
+                onOpenTutorial={handleOpenTutorialFromKosan}
+                onOpenCerita={handleOpenCeritaFromKosan}
+                onOpenTantangan={handleOpenTantanganFromKosan}
                 onSleep={handleSleep}
                 onEatFridge={handleEatFridge}
                 onBuyWarung={handleBuyWarung}
@@ -1198,6 +1392,13 @@ export default function App() {
                   setShowOwnerMenu(true);
                 }
               }}
+              onOpenOwnerVerify={() => {
+                if (!isTrueOwner(state) && state.playerName.trim().toLowerCase() === 'faiz') {
+                  setOwnerVerifyCode('');
+                  setOwnerVerifyError(null);
+                  setShowOwnerVerify(true);
+                }
+              }}
             />
           )}
         </main>
@@ -1264,46 +1465,123 @@ export default function App() {
           })}
         </nav>
 
-        {/* HELP MODAL (?) */}
-        {showHelp && (
-          <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[3px] flex items-center justify-center p-4">
-            <div className="w-full max-w-[380px] glass-popup-3d p-5 space-y-3 pop-3d">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-sm font-extrabold text-[#111827]">
-                  Cara Main KEHIDUPAN GEN Z - Simulator
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowHelp(false)}
-                  className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
-                >
-                  <X className="w-5 h-5" />
-                </button>
+        {/* INTERACTIVE STEP-BY-STEP TUTORIAL & HELP MODAL */}
+        {showHelp && (() => {
+          const steps = [
+            {
+              icon: '🏠',
+              title: '1. Jelajahi Rumah & Kamar 3D',
+              body: 'Ketuk langsung kasur buat tidur & pulihin energi, kulkas buat makan stok, meja kerja buat cas HP, pintu buat jajan di Warung Depan, atau elus Kucing Oren biar overthinking turun.',
+            },
+            {
+              icon: '🛵',
+              title: '2. Kerja, Antar Makanan & Naik Pangkat',
+              body: 'Pilih Ngojek (Penumpang atau Antar Makanan dengan antre resto!), Studio Freelance Desain/Edit 3 tahap, Warung, Barista, Kasir, atau Kurir. Makin sering kerja, pangkat naik & gajimu berlipat!',
+            },
+            {
+              icon: '💬',
+              title: '3. Cerita Kosan, Hadiah & Tantangan',
+              body: 'Kalau ada angka notif di tombol Cerita atau Tantangan di Tab Kosan, ketuk aja buat baca cerita seru berhadiah uang gratis, ketemu Pengagum Rahasia, atau klaim hadiah tantangan! Tombol Tutorial juga selalu ada di sana.',
+            },
+            {
+              icon: '🏡',
+              title: '4. Sewa Bulanan & Rumah Tanpa Tamat',
+              body: 'Sewa kos ditagih per bulan (tiap 30 hari). Kumpulin saldo buat upgrade kamar di menu HP sampai punya Rumah Impian 2 Lantai—dan game terus berjalan tanpa episode tamat!',
+            },
+          ];
+          const cur = steps[tutorialStep] || steps[0];
+          const finishTutorial = () => {
+            lastPopupClosedAtRef.current = Date.now();
+            setShowHelp(false);
+            setState((prev) =>
+              prev && !prev.tutorialDone ? { ...prev, tutorialDone: true } : prev
+            );
+          };
+
+          return (
+            <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[3px] flex items-center justify-center p-4">
+              <div className="w-full max-w-[380px] glass-popup-3d p-5 space-y-4 pop-3d">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#4D7C0F]">
+                    Tutorial Kos Mawar ({tutorialStep + 1}/{steps.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={finishTutorial}
+                    className="text-slate-400 hover:text-slate-700 cursor-pointer shrink-0"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="bg-lime-50/80 border border-lime-200 rounded-2xl p-4 text-center space-y-2">
+                  <div className="text-4xl leading-none">{cur.icon}</div>
+                  <h3 className="text-sm font-extrabold text-[#111827]">
+                    {cur.title}
+                  </h3>
+                  <p className="text-xs text-[#374151] leading-relaxed">
+                    {cur.body}
+                  </p>
+                </div>
+
+                {/* Progress dots */}
+                <div className="flex justify-center gap-1.5">
+                  {steps.map((_, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => setTutorialStep(idx)}
+                      className={`h-2 rounded-full transition-all cursor-pointer ${
+                        tutorialStep === idx ? 'w-6 bg-[#65A30D]' : 'w-2 bg-slate-300'
+                      }`}
+                      aria-label={`Langkah ${idx + 1}`}
+                    />
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  {tutorialStep > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setTutorialStep((s) => Math.max(0, s - 1))}
+                      className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
+                    >
+                      ← Sebelumnya
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={finishTutorial}
+                      className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
+                    >
+                      Lewati
+                    </button>
+                  )}
+
+                  {tutorialStep < steps.length - 1 ? (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTutorialStep((s) => Math.min(steps.length - 1, s + 1))
+                      }
+                      className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
+                    >
+                      Lanjut →
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={finishTutorial}
+                      className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
+                    >
+                      Mulai Main! 🚀
+                    </button>
+                  )}
+                </div>
               </div>
-              <ul className="text-xs text-[#374151] space-y-2 leading-relaxed list-disc pl-4">
-                <li>
-                  <strong>Kosan 3D:</strong> Ketuk langsung benda di kamar 3D (kasur untuk tidur, kulkas untuk makan, meja untuk cas HP, pintu ke Warung Depan).
-                </li>
-                <li>
-                  <strong>Kerja &amp; Karir:</strong> Pilih Ngojek, Freelance, Jaga Warung, Barista, Kasir, atau Kurir buat isi saldo M-Banking &amp; bayar sewa kos.
-                </li>
-                <li>
-                  <strong>Tetangga &amp; Misteri Kos:</strong> Kenalan sama 6 tetangga kos, tanggapi kejadian random, dan pecahkan petunjuk dari pengagum rahasia.
-                </li>
-                <li>
-                  <strong>Upgrade Hunian:</strong> Kumpulkan uang buat pindah dari Kos Awal sampai Rumah Impian 2 Lantai lewat menu HP!
-                </li>
-              </ul>
-              <button
-                type="button"
-                onClick={() => setShowHelp(false)}
-                className="w-full h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
-              >
-                Siap, Paham!
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* SETTINGS MODAL */}
         {showSettings && (
@@ -1381,7 +1659,7 @@ export default function App() {
         )}
 
         {/* UJIAN MINGGU 3, 6, 9 MODAL */}
-        {activeUjianWeek && state.endingReached === 'none' && (
+        {activeUjianWeek && (
           <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[3px] flex items-center justify-center p-4">
             <div className="w-full max-w-[380px] glass-popup-3d p-5 space-y-3.5 pop-3d">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-pink-600">
@@ -1414,46 +1692,6 @@ export default function App() {
                   {UJIAN_SCENARIOS[activeUjianWeek].optB}
                 </button>
               </div>
-            </div>
-          </div>
-        )}
-
-        {/* ENDING MODAL */}
-        {state.endingReached !== 'none' && (
-          <div className="fixed inset-0 z-50 bg-slate-900/65 backdrop-blur-[3px] flex items-center justify-center p-4">
-            <div className="w-full max-w-[380px] glass-popup-3d p-6 text-center space-y-3.5 pop-3d">
-              <div className="text-4xl">
-                {state.endingReached === 'bertahan_pacaran'
-                  ? '💚✨'
-                  : state.endingReached === 'bertahan_jomblo'
-                    ? '🏆💪'
-                    : '🧳🏠'}
-              </div>
-              <h2 className="text-lg font-extrabold text-[#111827]">
-                {state.endingReached === 'bertahan_pacaran'
-                  ? 'Lanjut! Bertahan Sampai Minggu 12 Bareng Pasangan'
-                  : state.endingReached === 'bertahan_jomblo'
-                    ? 'Lanjut! Pejuang Solo Sukses Sampai Minggu 12'
-                    : 'Waktunya Istirahat... Harus Pulang Kampung'}
-              </h2>
-              <p className="text-xs text-[#374151] leading-relaxed">
-                {state.endingReached === 'bertahan_pacaran'
-                  ? `Keren ${state.playerName}! Kamu bukan cuma bertahan di kota keras ini, tapi juga nemu ${
-                      state.activePartnerId
-                        ? state.neighbors[state.activePartnerId].secretName
-                        : 'pasangan'
-                    } yang nemenin hari-harimu.`
-                  : state.endingReached === 'bertahan_jomblo'
-                    ? `Hebat ${state.playerName}! Meski tetep sendiri, kamu buktiin sanggup berdiri di kaki sendiri di Kos Mawar hingga Minggu 12.`
-                    : `Tagihan kos menumpuk terlalu berat, ${state.playerName}. Gak papa istirahat pulang dulu, kapan-kapan coba merantau lagi.`}
-              </p>
-              <button
-                type="button"
-                onClick={handleResetAll}
-                className="w-full h-12 btn-3d-green text-sm font-extrabold cursor-pointer"
-              >
-                Main Dari Awal Lagi
-              </button>
             </div>
           </div>
         )}
@@ -1610,6 +1848,68 @@ export default function App() {
           </div>
         )}
 
+        {/* HIDDEN OWNER CODE VERIFICATION (Only via 1.5s avatar hold if playerName === faiz & not yet active) */}
+        {showOwnerVerify && !isTrueOwner(state) && (
+          <div className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[3px] flex items-center justify-center p-4">
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const res = tryVerifyAndActivateOwner(state, ownerVerifyCode);
+                if (!res.ok) {
+                  sfx.alert(state.soundEnabled);
+                  setOwnerVerifyError('Kode salah, coba lagi atau klik Batal.');
+                  return;
+                }
+                sfx.success(state.soundEnabled);
+                setState(res.state);
+                setShowOwnerVerify(false);
+                setOwnerVerifyCode('');
+                setOwnerVerifyError(null);
+                showToast('Mode Owner aktif! Saldo unlimited Rp 999.999.999 & Belanja Gratis ON!');
+              }}
+              className="w-full max-w-[360px] glass-popup-3d p-5 space-y-3.5 pop-3d"
+            >
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-[#111827]">
+                  Verifikasi Owner
+                </h3>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  Masukkan Kode Owner untuk mengaktifkan saldo unlimited &amp; belanja gratis di akun {state.playerName}.
+                </p>
+              </div>
+              <input
+                type="password"
+                value={ownerVerifyCode}
+                onChange={(e) => {
+                  setOwnerVerifyCode(e.target.value);
+                  if (ownerVerifyError) setOwnerVerifyError(null);
+                }}
+                placeholder="Masukkan kode owner..."
+                autoFocus
+                className="w-full h-11 px-3.5 rounded-xl border border-slate-200 bg-white text-[#111827] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#22C55E]"
+              />
+              {ownerVerifyError && (
+                <p className="text-xs font-bold text-rose-600">{ownerVerifyError}</p>
+              )}
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowOwnerVerify(false)}
+                  className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
+                >
+                  Aktifkan
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
         {/* PUTRI KOS STORY POPUP (Tab Kosan only) */}
         {activeTab === 'kosan' && activeStory && (
           <StoryPopupModal
@@ -1640,6 +1940,7 @@ export default function App() {
                   ? Math.min(500000, Math.max(0, state.money))
                   : state.kosanChallenge.progress
               }
+              alreadyAccepted={Boolean(state.kosanChallenge.accepted)}
               onAccept={handleAcceptChallenge}
               onLater={handleSnoozeChallenge}
             />
@@ -1667,6 +1968,7 @@ export default function App() {
               onSelectChoice={handleAditRandomChoice}
               onAutoDismiss={handleAutoDismissAdit}
               onCloseAfterReward={() => {
+                lastPopupClosedAtRef.current = Date.now();
                 setActiveAditStory(null);
                 setAditErrorMsg(null);
               }}

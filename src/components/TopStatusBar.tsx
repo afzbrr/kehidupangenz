@@ -13,6 +13,7 @@ import {
   formatRupiah,
   formatTimeStr,
   getDayName,
+  getMonthNumber,
   getReputationLabel,
   getTimePeriod,
   getWeekNumber,
@@ -38,6 +39,7 @@ export const TopStatusBar: React.FC<TopStatusBarProps> = ({
   const period = getTimePeriod(state.minuteOfDay);
   const dayName = getDayName(state.day);
   const week = getWeekNumber(state.day);
+  const month = getMonthNumber(state.day);
   const reputation = getReputationLabel(state);
 
   return (
@@ -51,7 +53,7 @@ export const TopStatusBar: React.FC<TopStatusBarProps> = ({
             <span>HARI {state.day} ({dayName})</span>
           </div>
           <p className="text-[10px] font-bold text-slate-500">
-            Minggu {week}/12 · {period} · Reputasi{' '}
+            Bulan {month} · Minggu {week} · {period} · Reputasi{' '}
             <span
               className={
                 reputation === 'Baik'

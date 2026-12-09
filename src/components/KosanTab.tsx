@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { UtensilsCrossed, X } from 'lucide-react';
+import { BookOpen, MessageCircleHeart, Trophy, UtensilsCrossed, X } from 'lucide-react';
 import { HOUSING_LEVELS, WARUNG_MENU } from '../data';
 import {
   formatRupiah,
@@ -14,6 +14,12 @@ import { Warung3D } from './Warung3D';
 
 interface KosanTabProps {
   state: GameState;
+  storyNotifCount: number;
+  challengeNotifCount: number;
+  challengeReadyToClaim: boolean;
+  onOpenTutorial: () => void;
+  onOpenCerita: () => void;
+  onOpenTantangan: () => void;
   onSleep: (hours: number) => void;
   onEatFridge: () => void;
   onBuyWarung: (item: WarungItem) => void;
@@ -31,6 +37,12 @@ type RoomDrawer = null | 'kasur' | 'kulkas' | 'warung' | 'meja' | 'pintu' | 'jen
 
 export const KosanTab: React.FC<KosanTabProps> = ({
   state,
+  storyNotifCount,
+  challengeNotifCount,
+  challengeReadyToClaim,
+  onOpenTutorial,
+  onOpenCerita,
+  onOpenTantangan,
   onSleep,
   onEatFridge,
   onBuyWarung,
@@ -124,12 +136,95 @@ export const KosanTab: React.FC<KosanTabProps> = ({
           </p>
         </div>
         <div className="text-right shrink-0">
-          <span className="text-[11px] text-slate-500 block">Sewa mingguan</span>
+          <span className="text-[11px] text-slate-500 block">Sewa bulanan</span>
           <span className="text-sm font-extrabold text-[#111827] tabular-nums">
-            {freeBuy ? 'GRATIS 👑' : `${formatRupiah(state.currentWeeklyRent)}/mg`}
+            {freeBuy ? 'GRATIS 👑' : `${formatRupiah(state.currentMonthlyRent)}/bln`}
           </span>
         </div>
       </div>
+
+      {/* Compact Quick Bar: Small Tutorial + Cerita (badge) + Tantangan (badge) */}
+      <div className="grid grid-cols-[auto_1fr_1fr] gap-2 items-center">
+        <button
+          type="button"
+          onClick={onOpenTutorial}
+          className="h-10 px-3 glass-card-3d hover:bg-white flex items-center justify-center gap-1.5 text-[11px] font-extrabold text-slate-700 cursor-pointer active:scale-95 transition"
+          title="Buka Panduan Tutorial"
+        >
+          <BookOpen className="w-3.5 h-3.5 text-[#4D7C0F] shrink-0" />
+          <span>Tutorial</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCerita}
+          className={`relative h-10 px-3 rounded-2xl border flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer active:scale-95 transition shadow-sm ${
+            storyNotifCount > 0
+              ? 'bg-gradient-to-b from-rose-50 to-pink-100 border-pink-300 text-pink-800 shadow-[0_3px_0_#F9A8D4]'
+              : 'glass-card-3d text-slate-500 hover:text-slate-700'
+          }`}
+        >
+          <MessageCircleHeart
+            className={`w-4 h-4 shrink-0 ${
+              storyNotifCount > 0 ? 'text-pink-600' : 'text-slate-400'
+            }`}
+          />
+          <span>Cerita</span>
+          {storyNotifCount > 0 && (
+            <span className="min-w-[19px] h-[19px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-black flex items-center justify-center border border-white shadow-xs">
+              {storyNotifCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenTantangan}
+          className={`relative h-10 px-3 rounded-2xl border flex items-center justify-center gap-1.5 text-xs font-extrabold cursor-pointer active:scale-95 transition shadow-sm ${
+            challengeReadyToClaim
+              ? 'bg-gradient-to-b from-lime-200 to-emerald-200 border-emerald-400 text-[#14532D] shadow-[0_3px_0_#34D399]'
+              : challengeNotifCount > 0
+                ? 'bg-gradient-to-b from-amber-50 to-lime-100 border-lime-300 text-[#365314] shadow-[0_3px_0_#BEF264]'
+                : 'glass-card-3d text-slate-600 hover:text-slate-800'
+          }`}
+        >
+          <Trophy
+            className={`w-4 h-4 shrink-0 ${
+              challengeReadyToClaim
+                ? 'text-emerald-700'
+                : challengeNotifCount > 0
+                  ? 'text-[#65A30D]'
+                  : 'text-slate-400'
+            }`}
+          />
+          <span>{challengeReadyToClaim ? 'Klaim!' : 'Tantangan'}</span>
+          {challengeNotifCount > 0 && (
+            <span
+              className={`min-w-[19px] h-[19px] px-1 rounded-full text-white text-[10px] font-black flex items-center justify-center border border-white shadow-xs ${
+                challengeReadyToClaim ? 'bg-emerald-600' : 'bg-amber-500'
+              }`}
+            >
+              {challengeNotifCount}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* Challenge Ready-to-Claim Highlight Banner */}
+      {kc.completedReadyToClaim && (
+        <button
+          type="button"
+          onClick={onOpenTantangan}
+          className="w-full text-left glass-card-3d border-emerald-400 bg-gradient-to-r from-lime-50 to-emerald-50 px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer active:scale-[0.99] transition"
+        >
+          <p className="text-xs font-extrabold text-emerald-900 truncate">
+            🎉 {challengeDef.title} selesai! Ketuk untuk klaim {formatRupiah(challengeDef.rewardMoney)}
+          </p>
+          <span className="px-2.5 py-1 btn-3d-green text-[11px] font-extrabold shrink-0">
+            Klaim
+          </span>
+        </button>
+      )}
 
       {/* Sticky Accepted Challenge Mini-Banner above 3D Room */}
       {kc.accepted && !kc.completedReadyToClaim && (

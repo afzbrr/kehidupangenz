@@ -469,6 +469,7 @@ export const SecretAdmirerPopup: React.FC<SecretAdmirerPopupProps> = ({
 interface ChallengeOfferPopupProps {
   def: KosanChallengeDef;
   progress: number;
+  alreadyAccepted?: boolean;
   onAccept: () => void;
   onLater: () => void;
 }
@@ -476,6 +477,7 @@ interface ChallengeOfferPopupProps {
 export const ChallengeOfferPopup: React.FC<ChallengeOfferPopupProps> = ({
   def,
   progress,
+  alreadyAccepted = false,
   onAccept,
   onLater,
 }) => {
@@ -493,7 +495,7 @@ export const ChallengeOfferPopup: React.FC<ChallengeOfferPopupProps> = ({
         </div>
         <div className="space-y-1">
           <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#4D7C0F]">
-            TANTANGAN BARU!
+            {alreadyAccepted ? 'TANTANGAN AKTIF' : 'TANTANGAN BARU!'}
           </p>
           <h3 className="text-base font-extrabold text-[#111827]">{def.title}</h3>
           <p className="text-xs text-[#374151] leading-relaxed">{def.description}</p>
@@ -515,22 +517,32 @@ export const ChallengeOfferPopup: React.FC<ChallengeOfferPopupProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5">
+        {alreadyAccepted ? (
           <button
             type="button"
             onClick={onLater}
-            className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
+            className="w-full h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
           >
-            Nanti Aja
+            Tutup &amp; Lanjut Main
           </button>
-          <button
-            type="button"
-            onClick={onAccept}
-            className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
-          >
-            Terima Tantangan
-          </button>
-        </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onLater}
+              className="h-11 btn-3d-gray text-xs font-bold cursor-pointer"
+            >
+              Nanti Aja
+            </button>
+            <button
+              type="button"
+              onClick={onAccept}
+              className="h-11 btn-3d-green text-xs font-extrabold cursor-pointer"
+            >
+              Terima Tantangan
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

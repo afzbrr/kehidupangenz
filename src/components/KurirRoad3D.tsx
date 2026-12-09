@@ -90,10 +90,8 @@ export const KurirRoad3D: React.FC<KurirRoad3DProps> = ({
           {[70, 122].map((wx, idx) => (
             <g key={idx}>
               <circle cx={wx} cy="184" r="10" fill="#0F172A" stroke="#334155" strokeWidth="2" />
-              <g
-                className={isMoving ? 'anim-spin-fast' : ''}
-                style={{ transformOrigin: `${wx}px 184px` }}
-              >
+              <g className={isMoving ? 'anim-spin-fast' : ''}>
+                <circle cx={wx} cy="184" r="7" fill="none" />
                 <line x1={wx - 6} y1="184" x2={wx + 6} y2="184" stroke="#94A3B8" strokeWidth="1.5" />
                 <line x1={wx} y1="178" x2={wx} y2="190" stroke="#94A3B8" strokeWidth="1.5" />
               </g>

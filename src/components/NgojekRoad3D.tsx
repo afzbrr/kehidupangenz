@@ -7,6 +7,10 @@ interface NgojekRoad3DProps {
   isJammed: boolean;
   showOrderPin: boolean;
   isSearching: boolean;
+  orderKind?: 'ride' | 'food';
+  isQueueing?: boolean;
+  queuePos?: number;
+  restoName?: string;
 }
 
 export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
@@ -15,6 +19,10 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
   isJammed,
   showOrderPin,
   isSearching,
+  orderKind = 'ride',
+  isQueueing = false,
+  queuePos = 3,
+  restoName = 'Resto',
 }) => {
   return (
     <div className="relative w-full overflow-hidden rounded-3xl shadow-[0_12px_30px_rgba(15,23,42,0.14)]">
@@ -83,11 +91,43 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
           ))}
         </g>
 
+        {/* 3D RESTAURANT BOOTH + DRIVER QUEUE LINE WHEN QUEUEING FOOD */}
+        {isQueueing && (
+          <g>
+            {/* Resto Isometric Building */}
+            <rect x="246" y="46" width="128" height="72" rx="6" fill="#FFF7ED" stroke="#EA580C" strokeWidth="1.5" />
+            <polygon points="374,46 390,54 390,118 374,118" fill="#FDBA74" />
+            {/* Striped Awning */}
+            <polygon points="240,46 378,46 384,60 236,60" fill="#EA580C" />
+            {[252, 280, 308, 336, 364].map((ax) => (
+              <rect key={ax} x={ax} y="46" width="14" height="14" fill="#FFFBEB" opacity="0.85" />
+            ))}
+            {/* Counter Window */}
+            <rect x="262" y="68" width="66" height="32" rx="4" fill="#1E293B" />
+            <rect x="258" y="98" width="74" height="6" rx="2" fill="#FB923C" />
+            {/* Sign */}
+            <rect x="268" y="29" width="84" height="16" rx="5" fill="#0F172A" />
+            <text x="310" y="40.5" textAnchor="middle" fill="#FBBF24" fontSize="8.5" fontWeight="800">
+              RESTO ANTRI #{queuePos}
+            </text>
+            {/* Waiting Ojol Silhouettes Ahead in Line */}
+            {Array.from({ length: Math.max(0, queuePos - 1) }).map((_, qi) => {
+              const qx = 224 + qi * 32;
+              return (
+                <g key={qi} opacity="0.92">
+                  <ellipse cx={qx + 8} cy="138" rx="13" ry="3.5" fill="rgba(0,0,0,0.35)" />
+                  <rect x={qx} y="118" width="14" height="16" rx="4" fill="#65A30D" />
+                  <circle cx={qx + 7} cy="112" r="5.5" fill="#84CC16" />
+                </g>
+              );
+            })}
+          </g>
+        )}
+
         {/* Passing 3D Car in Upper Lane */}
-        {!isJammed && (
+        {!isJammed && !isQueueing && (
           <g className={isMoving ? 'anim-car-pass' : ''} style={{ opacity: 0.92 }}>
             <ellipse cx="290" cy="137" rx="28" ry="6" fill="rgba(0,0,0,0.35)" filter="url(#roadShadow)" />
-            {/* 3D Car Body */}
             <polygon points="262,124 316,124 322,132 258,132" fill="#EF4444" />
             <polygon points="272,113 302,113 310,124 266,124" fill="#FCA5A5" />
             <rect x="275" y="115" width="12" height="7" rx="1" fill="#BAE6FD" />
@@ -109,22 +149,17 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
           </g>
         )}
 
-        {/* 3D SCOOTER + DRIVER (Moves forward & wheels spin!) */}
+        {/* 3D SCOOTER + DRIVER */}
         <g className={isMoving ? 'scooter-advance' : ''}>
-          {/* Soft shadow under scooter */}
           <ellipse cx="118" cy="190" rx="42" ry="8" fill="rgba(0,0,0,0.42)" filter="url(#roadShadow)" />
-
-          {/* Headlight Beam */}
           <polygon points="154,160 225,146 225,184" fill="#FEF08A" opacity="0.22" />
 
           {/* Rear & Front Spinning Wheels */}
           {[92, 146].map((wx, idx) => (
             <g key={idx}>
               <circle cx={wx} cy="182" r="10" fill="#0F172A" stroke="#334155" strokeWidth="2" />
-              <g
-                className={isMoving ? 'anim-spin-fast' : ''}
-                style={{ transformOrigin: `${wx}px 182px` }}
-              >
+              <g className={isMoving ? 'anim-spin-fast' : ''}>
+                <circle cx={wx} cy="182" r="7" fill="none" />
                 <line x1={wx - 6} y1="182" x2={wx + 6} y2="182" stroke="#94A3B8" strokeWidth="1.5" />
                 <line x1={wx} y1="176" x2={wx} y2="188" stroke="#94A3B8" strokeWidth="1.5" />
               </g>
@@ -139,13 +174,31 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
             stroke="#4D7C0F"
             strokeWidth="1.5"
           />
-          {/* Delivery / Seat */}
           <rect x="96" y="159" width="26" height="7" rx="3" fill="#1E293B" />
+
+          {/* Thermal Food Delivery Box on rear rack when delivering food */}
+          {orderKind === 'food' && (
+            <g>
+              <rect
+                x="78"
+                y="138"
+                width="24"
+                height="22"
+                rx="4"
+                fill="#F97316"
+                stroke="#C2410C"
+                strokeWidth="1.4"
+              />
+              <rect x="81" y="143" width="18" height="4" rx="1.5" fill="#FFEDD5" />
+              <text x="90" y="156" textAnchor="middle" fill="#FFFFFF" fontSize="6.5" fontWeight="800">
+                FOOD
+              </text>
+            </g>
+          )}
 
           {/* 3D Driver */}
           <rect x="106" y="134" width="18" height="26" rx="6" fill="#65A30D" />
           <circle cx="116" cy="126" r="9.5" fill="#84CC16" stroke="#365314" strokeWidth="1.4" />
-          {/* Helmet Visor */}
           <path d="M 117 122 L 125 123 L 124 129 L 117 128 Z" fill="#0F172A" />
         </g>
 
@@ -155,7 +208,7 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
             <ellipse cx="320" cy="120" rx="14" ry="5" fill="rgba(249,115,22,0.35)" />
             <path
               d="M 320 76 C 309 76 301 84 301 94 C 301 107 320 120 320 120 C 320 120 339 107 339 94 C 339 84 331 76 320 76 Z"
-              fill="#F97316"
+              fill={orderKind === 'food' ? '#EA580C' : '#F97316'}
               stroke="#FFFFFF"
               strokeWidth="2"
             />
@@ -187,6 +240,12 @@ export const NgojekRoad3D: React.FC<NgojekRoad3DProps> = ({
         <div className="absolute top-3 left-3 bg-white/95 px-3 py-1.5 rounded-xl text-xs font-bold text-[#4D7C0F] flex items-center gap-2 shadow-sm">
           <span className="w-2 h-2 rounded-full bg-[#84CC16] animate-ping" />
           <span>Online - Cari Orderan</span>
+        </div>
+      )}
+
+      {isQueueing && (
+        <div className="absolute top-3 left-3 bg-amber-950/90 text-amber-100 px-3 py-1.5 rounded-xl text-[11px] font-bold shadow-sm">
+          🍔 Antri di {restoName} (#{queuePos})
         </div>
       )}
 
